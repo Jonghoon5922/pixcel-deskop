@@ -131,7 +131,12 @@ try {
   await until(`document.querySelector('.hello h1')?.textContent.includes('LLM')`, '첫 화면');
   await shot('1-첫화면');
 
+  assert.deepEqual(await js(`[...document.querySelectorAll('.steps li')].map((l) => l.className)`), ['now', 'done', ''], '첫 실행: LLM 연결이 지금 할 일(시험은 폴더를 미리 정해 둔다)');
   await click('#server');
+  await click('#presets button:nth-child(2)');
+  assert.equal(await js(`document.getElementById('f-url').value`), 'http://localhost:11434/v1', '서버 종류(Ollama)로 주소를 채운다');
+  assert.match(await js(`document.getElementById('result').textContent`), /API 키는 비워/);
+  await shot('2a-서버종류');
   await type('f-url', llm.url);
   await type('f-key', 'sk-test-secret');
   await click('#load-models');
@@ -144,6 +149,7 @@ try {
   await until(`!document.getElementById('settings').open`, '저장');
   await until(`document.querySelectorAll('.try').length === 3`, '폴더를 연 첫 화면');
   await shot('3-폴더');
+  assert.deepEqual(await js(`[...document.querySelectorAll('.steps li')].map((l) => l.className)`), ['done', 'done', 'now'], '연결과 폴더를 마치면 질문하기 차례');
 
   await type('input', '국내 출장 숙박비 한도가 얼마야?');
   await js(`document.getElementById('input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }))`);

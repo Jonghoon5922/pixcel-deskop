@@ -123,6 +123,15 @@ details pre { margin: 4px 0 10px 14px; padding: 10px 12px; max-height: 260px; ov
 
 /* 첫 화면 */
 .hello { padding-top: 10vh; }
+.steps { display: flex; gap: 6px; list-style: none; padding: 0; margin: 0 0 22px; counter-reset: step; font-size: 12px; flex-wrap: wrap; }
+.steps li { counter-increment: step; color: var(--soft); padding: 4px 10px 4px 6px; border: 1px solid var(--line); }
+.steps li::before { content: counter(step); display: inline-block; width: 18px; height: 18px; line-height: 18px; text-align: center; margin-right: 6px; background: var(--line); color: var(--ink); font-weight: 700; }
+.steps li.done::before { content: '✓'; background: var(--suit-wash); }
+.steps li.now { color: var(--ink); border-color: var(--edge); font-weight: 600; }
+.steps li.now::before { background: var(--beanie); color: var(--beanie-ink); }
+.presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 2px; }
+.chip { border: 1px solid var(--line); background: var(--paper); padding: 3px 10px; font-size: 12px; }
+.chip:hover { background: var(--suit-wash); border-color: var(--edge); }
 .hello h1 { font: 700 24px/36px var(--dot); margin: 0 0 8px; text-wrap: balance; }
 .hello p { margin: 0 0 22px; color: var(--soft); max-width: 34em; }
 .hello .try { display: block; width: 100%; border: 0; border-top: 1px solid var(--line); background: none; text-align: left; padding: 12px 4px; }

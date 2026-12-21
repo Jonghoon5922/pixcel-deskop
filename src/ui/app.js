@@ -174,10 +174,25 @@ function addProblem(text) {
   append(box, true);
 }
 
+/** 처음 쓰는 사람에게 보이는 세 단계. 대화를 한 번이라도 나누면 숨긴다 */
+function steps() {
+  const done = [state.profiles.length > 0, Boolean(folder()), false];
+  const now = done.indexOf(false);
+  const list = el('ol', 'steps');
+  ['LLM 연결', '폴더 열기 (선택)', '질문하기'].forEach((t, i) => {
+    const li = el('li', done[i] ? 'done' : i === now ? 'now' : '', t);
+    if (done[i]) li.setAttribute('aria-label', `${t}: 마침`);
+    if (i === now) li.setAttribute('aria-current', 'step');
+    list.append(li);
+  });
+  return list;
+}
+
 function hello() {
   const box = el('div', 'hello');
+  if (!state.chats.length) box.append(steps());
   if (!state.profiles.length) {
-    box.append(el('h1', '', '먼저 LLM을 연결해 주세요'), el('p', '', 'vLLM, Ollama처럼 이미 실행 중인 모델의 주소나 업체 API의 주소를 등록하면 바로 쓸 수 있습니다.'));
+    box.append(el('h1', '', '먼저 LLM을 연결해 주세요'), el('p', '', 'vLLM, Ollama처럼 이미 실행 중인 모델의 주소나 업체 API의 주소를 등록하면 바로 쓸 수 있습니다. 준비할 것은 서버 주소와 모델 이름이고, 업체 API라면 API 키도 필요합니다.'));
     const b = el('button', 'btn primary', 'LLM 연결하기');
     b.onclick = () => openSettings();
     box.append(b);
@@ -567,6 +582,28 @@ function fill(p) {
     tabs.append(b);
   }
 }
+
+// 서버 종류를 누르면 주소 형식을 채운다. 주소 뒤의 /v1 까지가 OpenAI 호환 주소다
+const PRESETS = [
+  { name: 'vLLM', url: 'http://:8000/v1', cursor: 7, hint: '// 뒤에 vLLM이 실행 중인 PC의 IP나 도메인을 넣습니다. 포트가 다르면 8000도 바꿉니다.' },
+  { name: 'Ollama', url: 'http://localhost:11434/v1', hint: '이 PC의 Ollama 주소입니다. API 키는 비워 둡니다.' },
+  { name: 'LM Studio', url: 'http://localhost:1234/v1', hint: 'LM Studio의 Developer 탭에서 서버를 켜 둡니다. API 키는 비워 둡니다.' },
+  { name: 'OpenAI', url: 'https://api.openai.com/v1', hint: 'platform.openai.com에서 발급한 API 키를 넣습니다.' },
+  { name: 'OpenRouter', url: 'https://openrouter.ai/api/v1', hint: 'openrouter.ai에서 발급한 API 키를 넣습니다.' },
+];
+$('presets').append(...PRESETS.map((p) => {
+  const b = el('button', 'chip', p.name);
+  b.type = 'button';
+  b.onclick = () => {
+    const url = $('f-url');
+    url.value = p.url;
+    url.dispatchEvent(new Event('input'));
+    url.focus();
+    if (p.cursor) url.setSelectionRange(p.cursor, p.cursor);
+    result(p.hint);
+  };
+  return b;
+}));
 
 function openSettings() {
   fill(active());
