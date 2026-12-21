@@ -147,6 +147,20 @@ try {
   assert.match(s.lastText || '', /12만 원/);
   assert.ok(maxSubs >= 1, '하위 에이전트 수를 세지 못했습니다');
 
+  // 대화 보기: PixelCrew 가 픽셀 데스크탑의 JSON 기록을 대화 항목으로 내준다
+  const chatUrl = (q = '') => `${crew}/api/chat?key=${encodeURIComponent(`pixel-desktop:${s.id}`)}${q}`;
+  const view = await fetch(chatUrl()).then((r) => r.json());
+  assert.ok(!view.unsupported && !view.none, `대화 보기를 받지 못했습니다: ${JSON.stringify(view).slice(0, 300)}`);
+  const shown = view.items.filter((x) => x.role && !x.patch);
+  console.log(`  대화 보기: ${shown.map((x) => (x.role === 'tool' ? `${x.name}${x.done ? '✓' : '…'}` : x.role)).join(' → ')}`);
+  assert.equal(shown[0].role, 'user');
+  assert.match(shown[0].text, /숙박비 한도/);
+  assert.ok(shown[0].ts > 0, '메시지 시각이 없습니다');
+  assert.ok(shown.some((x) => x.role === 'tool' && x.name === 'run_agent' && x.done && x.output), '하위 에이전트 호출과 결과가 짝지어지지 않았습니다');
+  assert.match(shown.findLast((x) => x.role === 'assistant').text, /12만 원/);
+  assert.equal(view.meta.model, 'qwen-test');
+  assert.deepEqual((await fetch(chatUrl(`&after=${view.end}`)).then((r) => r.json())).items, [], '새로 붙은 것이 없으면 빈 목록');
+
   // 5. 앱을 닫으면 SessionEnd 가 간다
   await js('window.close()').catch(() => {});
   await new Promise((r) => { app.on('exit', r); setTimeout(r, 8_000); });

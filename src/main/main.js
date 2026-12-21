@@ -506,7 +506,7 @@ function registerIpc() {
     chats.set(chat.id, chat);
     // 폴더 경로는 화면이 보낸 값이 아니라 선택 창에서 고른 값만 쓴다
     chat.folder = useFolder ? state().lastFolder : null;
-    chat.messages.push({ role: 'user', content });
+    chat.messages.push({ role: 'user', content, _ts: Date.now() });
     chat.lastError = undefined;
     store.save(chat);
     runChat(chat, profile, isNew);

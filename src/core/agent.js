@@ -168,6 +168,7 @@ export async function runAgent({ client, caps = {}, history, root, contextTokens
   let nudges = 0;
 
   const push = (m) => {
+    m._ts ??= Date.now(); // 대화 보기(PixelCrew)가 시각과 걸린 시간을 보여 준다
     history.push(m);
     return m;
   };

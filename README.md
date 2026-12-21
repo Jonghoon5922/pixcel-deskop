@@ -186,9 +186,9 @@ description: 출장 보고서를 회사 양식으로 정리한다. 출장 내역
 
 PixelCrew 0.10 이후 판은 픽셀 데스크탑을 에이전트로 지원한다. PixelCrew 앱의 에이전트 연결 화면에서 **픽셀 데스크탑**을 연결하면 위 `hooks.json`에 HTTP 훅 8개(`/hook/pixel-desktop`, async)가 들어간다. 앱을 다시 켜지 않아도 바로 반영된다. 연결을 끊으면 PixelCrew가 넣은 훅만 빠지고 직접 넣은 훅은 남는다.
 
-PixelCrew는 훅으로 상태(일하는 중, 승인 대기, 끝남)와 도구 사용을 받고, `transcript_path`의 대화 JSON에서 제목·모델·토큰·문맥 크기·마지막 응답을, `subagents` 폴더에서 일하는 하위 에이전트 수를 읽는다. 채팅 보기와 터미널 열기는 아직 지원하지 않는다.
+PixelCrew는 훅으로 상태(일하는 중, 승인 대기, 끝남)와 도구 사용을 받고, `transcript_path`의 대화 JSON에서 제목·모델·토큰·문맥 크기·마지막 응답을, `subagents` 폴더에서 일하는 하위 에이전트 수를 읽는다. 카드의 **대화**는 대화 JSON의 메시지를 말풍선으로 보여 준다(PixelCrew에 `readChat`이 들어간 판부터). 이 때문에 메시지마다 시각(`_ts`, 밀리초)을 남긴다. 터미널 열기는 지원하지 않는다.
 
-`node tests/pixelcrew-check.mjs [PixelCrew 폴더]`는 임시 폴더에서 PixelCrew 커넥터·서버와 이 앱을 함께 띄워 연동을 처음부터 끝까지 확인한다.
+`node tests/pixelcrew-check.mjs [PixelCrew 폴더]`는 임시 폴더에서 PixelCrew 커넥터·서버와 이 앱을 함께 띄워 연동을 처음부터 끝까지 확인한다. 대화 보기(`/api/chat`)가 질문, 도구 호출과 결과, 답을 순서대로 내주는지도 본다.
 
 | 이벤트 | 언제 | 넘기는 값(공통 값 외) |
 |---|---|---|
