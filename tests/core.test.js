@@ -127,7 +127,7 @@ test('도구를 호출하고 결과로 답한다', async () => {
     const events = [];
     const r = await runAgent({ client, caps: CAPS, history, root, on: (e) => events.push(e.type) });
     assert.equal(r.status, 'done');
-    assert.deepEqual(r.usage, { input: 200, output: 40 });
+    assert.deepEqual(r.usage, { input: 200, output: 40, last: 100 });
     assert.deepEqual(history.map((m) => m.role), ['user', 'assistant', 'tool', 'assistant']);
     assert.equal(history.at(-1).content, '답: 12만 원');
     assert.equal(history[1]._reasoning, '찾아보자');
@@ -722,7 +722,8 @@ test('하위 에이전트에게 일을 나눠 동시에 맡기고, 결과를 호
     assert.match(tools[1].content, /부산/);
     assert.match(tools[2].content, /"nobody" 에이전트는 없습니다. 쓸 수 있는 것: general, reader/);
     assert.deepEqual(approvals.map((a) => [a.tool, a.agent, a.id.includes('/')]), [['write_file', '회의록 조사', true]], '하위 에이전트의 승인도 사용자에게 묻는다');
-    assert.equal(saved.length, 2);
+    assert.equal(new Set(saved.map((x) => x[0])).size, 2, '하위 에이전트마다 기록 파일 하나');
+    assert.ok(saved.length > 2, '일하는 동안에도 기록을 고친다');
     assert.equal(r.usage.input, 100 * llm.requests.length, '하위 에이전트가 쓴 토큰도 더한다');
     assert.match(llm.requests[0].body.messages[0].content, /run_agent[\s\S]*- reader: 문서만 읽는 에이전트/);
   });
@@ -734,5 +735,44 @@ test('하위 에이전트에게 일을 나눠 동시에 맡기고, 결과를 호
   assert.equal(read.agent_type, 'reader');
   assert.match(read.agent_id, /^[0-9a-f]{8}$/);
   assert.equal(ev.filter((e) => e.tool_name === 'Agent').length, 3);
-  assert.deepEqual(ev.find((e) => e.tool_name === 'Agent').tool_input, { description: '규정 조사', prompt: '숙박비 한도를 찾아라', subagent_type: 'reader' });
+  // 동시에 시작하므로 기록 순서는 정해져 있지 않다
+  assert.deepEqual(ev.find((e) => e.tool_name === 'Agent' && e.tool_input.description === '규정 조사').tool_input, { description: '규정 조사', prompt: '숙박비 한도를 찾아라', subagent_type: 'reader' });
+});
+
+test('HTTP 훅은 이벤트를 POST 로 보내고 응답 JSON 을 읽으며, async 훅은 기다리지 않는다', async () => {
+  const got = [];
+  const srv = http.createServer(async (req, res) => {
+    let raw = '';
+    for await (const c of req) raw += c;
+    const ev = JSON.parse(raw);
+    got.push([req.url, req.headers['x-team'], ev.hook_event_name, ev.tool_name]);
+    if (req.url === '/deny') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ hookSpecificOutput: { permissionDecision: 'deny', permissionDecisionReason: '서버가 막음' } }));
+    if (req.url === '/broken') return res.writeHead(500).end('oops');
+    res.writeHead(200).end('{}');
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    assert.throws(() => parseHooks({ Stop: [{ hooks: [{ type: 'http', url: 'file:///x' }] }] }), /http 나 https/);
+    assert.throws(() => parseHooks({ Stop: [{ hooks: [{ type: 'http' }] }] }), /url/);
+    const config = parseHooks({
+      PreToolUse: [{ matcher: 'Write', hooks: [{ type: 'http', url: `${url}/deny`, headers: { 'x-team': 'ga' } }] }],
+      Stop: [{ hooks: [{ type: 'http', url: `${url}/broken` }, { type: 'http', url: `${url}/ok`, async: true }, { type: 'command', command: hookCmd('slow'), timeout: 3, async: true }] }],
+    });
+    const logs = [];
+    const run = (event, payload, target) => runHooks(config, event, { session_id: 's', ...payload }, { target, cwd: base, log: (x) => logs.push(x) });
+    const denied = await run('PreToolUse', { tool_name: 'Write' }, 'Write');
+    assert.equal(denied.block, '서버가 막음');
+    assert.deepEqual(got[0], ['/deny', 'ga', 'PreToolUse', 'Write']);
+    const started = Date.now();
+    const stop = await run('Stop', {}, '');
+    assert.ok(Date.now() - started < 1500, 'async 훅은 기다리지 않는다');
+    assert.equal(stop.block, null, '500 응답은 막지 않는다');
+    assert.deepEqual(stop.runs.map((x) => [x.code, x.stderr]), [[500, 'HTTP 500 oops']], 'async 훅은 결과에 넣지 않는다');
+    await new Promise((r) => setTimeout(r, 3500));
+    assert.ok(got.some((g) => g[0] === '/ok'), 'async HTTP 훅도 보낸다');
+    assert.ok(logs.some((x) => x.async && x.code === -1), 'async 명령 훅도 끝나면 기록한다');
+  } finally {
+    srv.close();
+  }
 });

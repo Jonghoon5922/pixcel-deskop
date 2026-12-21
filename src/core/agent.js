@@ -183,6 +183,9 @@ export async function runAgent({ client, caps = {}, history, root, contextTokens
     await runHook('SubagentStart', ids, agentType);
     const sub = [{ role: 'user', content: args.prompt }];
     const steps = [];
+    // 일하는 동안 기록 파일을 고쳐 둔다. PixelCrew 는 최근에 고쳐진 하위 에이전트 파일 수로 일하는 수를 센다
+    const save = () => saveSub?.(agentId, { description: args.description, agent: agentType, messages: sub });
+    save();
     let r;
     try {
       r = await runAgent({
@@ -195,6 +198,7 @@ export async function runAgent({ client, caps = {}, history, root, contextTokens
             steps.push({ name: e.name, args: e.args, label: e.label });
             on({ type: 'sub-step', parent: call.id, name: e.name, args: e.args, label: e.label });
           } else if (e.type === 'tool-end' && steps.length) Object.assign(steps.at(-1), { summary: e.message._summary, ok: e.message._ok });
+          if (e.type === 'tool-end' || e.type === 'message') save();
         },
         // 하위 에이전트의 승인 요청도 사용자에게 묻는다. 어느 일에서 왔는지 함께 보여 준다
         approve: (info, sig) => approve({ ...info, id: `${call.id}/${info.id}`, agent: args.description }, sig),
@@ -206,7 +210,7 @@ export async function runAgent({ client, caps = {}, history, root, contextTokens
       await runHook('SubagentStop', { ...ids, stop_hook_active: false, error: e.message }, agentType);
       return { text: `오류: 하위 에이전트가 끝내지 못했습니다 (${e.message})`, ok: false, summary: '실패', steps, agentId };
     } finally {
-      saveSub?.(agentId, { description: args.description, agent: agentType, messages: sub });
+      save();
     }
     usage.input += r.usage.input;
     usage.output += r.usage.output;
@@ -340,6 +344,7 @@ export async function runAgent({ client, caps = {}, history, root, contextTokens
     if (r.usage) {
       usage.input += r.usage.input;
       usage.output += r.usage.output;
+      usage.last = r.usage.input; // 마지막 요청의 입력 = 지금 대화가 차지하는 문맥 크기
     }
     const calls = offer ? r.toolCalls : [];
     const message = { role: 'assistant', content: r.text };

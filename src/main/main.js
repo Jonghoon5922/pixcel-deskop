@@ -237,7 +237,7 @@ function hooksFor(chat, profile) {
   return (event, payload = {}, target) => {
     const { config } = hookConfig();
     if (!config[event]?.length) return Promise.resolve({ block: null, decision: null, context: [], updatedInput: null, stop: null, runs: [] });
-    const base = { session_id: chat.id, transcript_path: store.file(chat.id), cwd, permission_mode: 'default', app: 'pixel-desktop', model: profile?.model || '' };
+    const base = { session_id: chat.id, transcript_path: store.file(chat.id), cwd, permission_mode: 'default', app: 'pixel-desktop', model: profile?.model || '', ts: Date.now() };
     return runHooks(config, event, { ...base, ...payload }, {
       target,
       cwd,
@@ -352,6 +352,8 @@ async function runChat(chat, profile, isNew) {
       },
     });
     chat.usage = { input: (chat.usage?.input || 0) + r.usage.input, output: (chat.usage?.output || 0) + r.usage.output };
+    if (r.usage.last) chat.context = r.usage.last;
+    chat.model = profile.model;
     end = { type: 'end', status: r.status, usage: chat.usage, reason: r.reason };
   } catch (e) {
     end = { type: 'end', status: 'error', error: e.message, kind: e.kind, blocked: chat.messages.at(-1)?._blocked };

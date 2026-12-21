@@ -151,7 +151,7 @@ vLLM, Ollama, SGLang, llama.cpp, LM Studio와 OpenAI 호환 업체 API를 지원
 | 픽셀 데스크탑 | LLM에 일을 시키고 실행한다 |
 | PixelCrew | Claude Code·Codex·Gemini와 픽셀 데스크탑의 상태를 캐릭터로 보여 준다. **모니터를 돌아다니는 위젯도 여기에 만든다** |
 
-- PixelCrew의 `adapters/`에 픽셀 데스크탑용 어댑터를 추가한다. 이벤트는 기존 공통 이벤트(`UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `Notification`, `Stop` 등)에 맞춘다.
+- PixelCrew의 `adapters/pixel-desktop.js`가 훅을 공통 이벤트로 바꾸고, 대화 JSON에서 토큰·문맥·마지막 응답을, `subagents` 폴더에서 하위 에이전트 수를 읽는다. `connectors.js`의 픽셀 데스크탑 커넥터가 `hooks.json`에 async HTTP 훅을 넣고 뺀다.
 - 1차 연동은 상태 표시까지다. 캐릭터를 눌러 말을 거는 기능은 그다음에 설계한다.
 - PixelCrew가 없거나 꺼져 있어도 픽셀 데스크탑의 동작은 달라지지 않는다.
 
@@ -164,6 +164,7 @@ vLLM, Ollama, SGLang, llama.cpp, LM Studio와 OpenAI 호환 업체 API를 지원
 > 2026-12-21: 지침(내 지침, 폴더와 위 폴더의 AGENTS.md·CLAUDE.md·PIXEL.md, `@` 가져오기)과 기억(`save_memory`·`delete_memory`, 사용자·폴더 범위)을 만들었다. 다음은 스킬이다.
 > 2026-12-21: 스킬(SKILL.md, 앱·폴더·Claude Code 개인 스킬, `use_skill`, `/이름` 직접 부르기)을 만들었다. 사용자의 Claude Code 스킬 9개가 그대로 읽히는 것을 확인했다. 다음은 서브에이전트다.
 > 2026-12-21: 하위 에이전트(`run_agent`, 동시 4개, 에이전트 종류 .md, `SubagentStart`·`SubagentStop` 훅, 대화 따로 저장)를 만들었다. 정한 다섯 단계를 모두 마쳤다. 실제 vLLM(muse-glimmer-1.5-30b)으로 문서 읽기, 파일 고치기, MCP, 기억, 하위 에이전트, 스킬을 확인했다.
+> 2026-12-21: PixelCrew 연동 1차(상태 표시)를 만들었다. 픽셀 데스크탑에 HTTP 훅과 async 훅을 더했고, PixelCrew에 어댑터와 커넥터를 더했다. `tests/pixelcrew-check.mjs`로 커넥터 연결부터 SessionEnd까지 확인했다. 캐릭터의 검색 동작과 돌아다니는 위젯은 PixelCrew 쪽 일로 남는다.
 
 | 단계 | 만드는 것 | 완료 기준 |
 |---|---|---|

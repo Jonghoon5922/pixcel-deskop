@@ -104,8 +104,26 @@ description: 출장 보고서를 회사 양식으로 정리한다. 출장 내역
 **도구와 훅** 창의 훅 칸에 쓰거나, `%APPDATA%\PixelDesktop\hooks.json`을 직접 고친다. 파일이 바뀌면 다음 동작부터 바로 반영된다. 형식은 Claude Code 훅과 같다.
 
 ```json
-{ "hooks": { "PreToolUse": [ { "matcher": "Write|Edit|Bash|mcp__.*", "hooks": [ { "type": "command", "command": "node C:/project/PixelCrew/emit.js --agent pixel-desktop", "timeout": 10 } ] } ] } }
+{ "hooks": {
+  "PreToolUse": [ { "matcher": "Write|Edit|Bash|mcp__.*", "hooks": [ { "type": "command", "command": "node check.js", "timeout": 10 } ] } ],
+  "Stop": [ { "hooks": [ { "type": "http", "url": "http://127.0.0.1:4545/hook/pixel-desktop", "timeout": 3, "async": true } ] } ]
+} }
 ```
+
+훅 종류는 두 가지다.
+
+- `command`: 명령을 실행하고 표준 입력으로 이벤트 JSON을 넘긴다.
+- `http`: 이벤트 JSON을 `url`로 POST한다. `headers`도 넣을 수 있다. 2xx 응답의 본문은 명령의 표준 출력처럼 읽고, 그 밖의 응답과 접속 실패는 막지 않는 오류로 기록만 한다.
+
+`"async": true`를 붙이면 기다리지 않는다. 결과(막기, 참고 내용)도 읽지 않는다. 알림만 보내는 훅에 쓴다.
+
+### PixelCrew 연결
+
+PixelCrew 0.10 이후 판은 픽셀 데스크탑을 에이전트로 지원한다. PixelCrew 앱의 에이전트 연결 화면에서 **픽셀 데스크탑**을 연결하면 위 `hooks.json`에 HTTP 훅 8개(`/hook/pixel-desktop`, async)가 들어간다. 앱을 다시 켜지 않아도 바로 반영된다. 연결을 끊으면 PixelCrew가 넣은 훅만 빠지고 직접 넣은 훅은 남는다.
+
+PixelCrew는 훅으로 상태(일하는 중, 승인 대기, 끝남)와 도구 사용을 받고, `transcript_path`의 대화 JSON에서 제목·모델·토큰·문맥 크기·마지막 응답을, `subagents` 폴더에서 일하는 하위 에이전트 수를 읽는다. 채팅 보기와 터미널 열기는 아직 지원하지 않는다.
+
+`node tests/pixelcrew-check.mjs [PixelCrew 폴더]`는 임시 폴더에서 PixelCrew 커넥터·서버와 이 앱을 함께 띄워 연동을 처음부터 끝까지 확인한다.
 
 | 이벤트 | 언제 | 넘기는 값(공통 값 외) |
 |---|---|---|
@@ -120,7 +138,7 @@ description: 출장 보고서를 회사 양식으로 정리한다. 출장 내역
 | `SubagentStop` | 하위 에이전트가 끝날 때 | `agent_id`, `agent_type`, `stop_hook_active` |
 | `SessionEnd` | 대화를 지우거나 앱을 끌 때 | `reason` (`clear`, `prompt_input_exit`) |
 
-- 공통 값: `hook_event_name`, `session_id`(대화 ID), `transcript_path`(대화 JSON 파일), `cwd`(연 폴더, 없으면 홈 폴더), `permission_mode`, `app: "pixel-desktop"`, `model`
+- 공통 값: `hook_event_name`, `session_id`(대화 ID), `transcript_path`(대화 JSON 파일), `cwd`(연 폴더, 없으면 홈 폴더), `permission_mode`, `app: "pixel-desktop"`, `model`, `ts`(보낸 시각, 밀리초)
 - 내장 도구는 Claude Code의 이름과 입력 모양으로 넘긴다. 그래서 Claude Code용 훅 설정을 그대로 쓸 수 있다. `updatedInput`도 같은 모양으로 받는다.
 
   | 내장 도구 | `tool_name` | `tool_input` |
@@ -138,7 +156,7 @@ description: 출장 보고서를 회사 양식으로 정리한다. 출장 내역
 - MCP 도구의 `tool_name`은 Claude Code처럼 `mcp__서버__도구`다. `matcher`는 정규식이며 전체 일치로 본다.
 - `run_command`가 0이 아닌 종료 코드로 끝나면 `PostToolUseFailure`로 보낸다.
 - 종료 코드 2는 막는다(표준 오류가 이유). JSON 출력의 `decision: "block"`, `continue: false`, `hookSpecificOutput.permissionDecision`(`allow`·`deny`·`ask`), `updatedInput`, `additionalContext`를 읽는다.
-- `transcript_path`는 Claude Code의 기록 형식(JSONL)이 아니라 픽셀 데스크탑의 대화 JSON이다. PixelCrew 어댑터는 이 차이를 따로 다뤄야 한다.
+- `transcript_path`는 Claude Code의 기록 형식(JSONL)이 아니라 픽셀 데스크탑의 대화 JSON이다(`title`, `model`, `usage`, `context`, `updated`, `messages`). 대화가 진행되는 동안 계속 갱신된다.
 
 ## 구조
 

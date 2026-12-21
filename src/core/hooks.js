@@ -7,6 +7,9 @@
 //   종료 코드 0: 성공. 표준 출력이 JSON 이면 결정을 읽고, 아니면 일부 이벤트에서 모델에 줄 참고 내용으로 쓴다.
 //   종료 코드 2: 막는다. 표준 오류가 이유가 된다.
 //   그 밖: 막지 않는 오류. 기록만 한다.
+// { "type": "http", "url": "http://...", "headers": {...} } 는 이벤트 JSON 을 POST 로 보낸다(Claude Code 의 HTTP 훅).
+//   2xx 응답의 본문을 명령의 표준 출력처럼 읽는다. 그 밖의 응답과 접속 실패는 막지 않는 오류다.
+// "async": true 인 훅은 기다리지 않는다. 결과(결정, 참고 내용)도 읽지 않는다. 알림만 보내는 훅(PixelCrew 등)에 쓴다.
 import { spawn } from 'node:child_process';
 import { killTree } from './proc.js';
 
@@ -36,9 +39,21 @@ export function parseHooks(value) {
       return {
         matcher,
         hooks: g.hooks.map((h) => {
-          if (h?.type !== 'command' || typeof h.command !== 'string' || !h.command.trim()) throw new HookConfigError(`"${event}"의 훅은 { "type": "command", "command": "..." } 모양이어야 합니다.`);
-          const timeout = Number(h.timeout) > 0 ? Math.min(Number(h.timeout), 600) : DEFAULT_TIMEOUT;
-          return { command: h.command, timeout };
+          const timeout = Number(h?.timeout) > 0 ? Math.min(Number(h.timeout), 600) : DEFAULT_TIMEOUT;
+          const async = h?.async === true;
+          if (h?.type === 'http') {
+            let url;
+            try {
+              url = new URL(String(h.url || ''));
+            } catch {
+              throw new HookConfigError(`"${event}"의 HTTP 훅에 올바른 url 이 없습니다.`);
+            }
+            if (!/^https?:$/.test(url.protocol)) throw new HookConfigError(`"${event}"의 HTTP 훅 주소는 http 나 https 여야 합니다.`);
+            const headers = h.headers && typeof h.headers === 'object' && !Array.isArray(h.headers) ? Object.fromEntries(Object.entries(h.headers).map(([k, v]) => [k, String(v)])) : {};
+            return { type: 'http', url: url.href, headers, timeout, async, label: url.href };
+          }
+          if (h?.type !== 'command' || typeof h.command !== 'string' || !h.command.trim()) throw new HookConfigError(`"${event}"의 훅은 { "type": "command", "command": "..." } 이나 { "type": "http", "url": "..." } 모양이어야 합니다.`);
+          return { type: 'command', command: h.command, timeout, async, label: h.command };
         }),
       };
     });
@@ -88,6 +103,21 @@ export function runCommand(command, input, { cwd, timeout = DEFAULT_TIMEOUT, env
   });
 }
 
+/** HTTP 훅 하나. 결과는 명령과 같은 모양으로 돌려준다 */
+export async function runHttp(url, input, { headers = {}, timeout = DEFAULT_TIMEOUT } = {}) {
+  const started = Date.now();
+  try {
+    const res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(input), signal: AbortSignal.timeout(timeout * 1000) });
+    const body = (await res.text()).slice(0, OUT_MAX);
+    return res.ok ? { code: 0, stdout: body, stderr: '', ms: Date.now() - started } : { code: res.status, stdout: '', stderr: `HTTP ${res.status} ${body.slice(0, 500)}`, ms: Date.now() - started };
+  } catch (e) {
+    const why = e.name === 'TimeoutError' ? `${timeout}초 안에 응답이 없어 중단했습니다.` : `접속하지 못했습니다 (${e.cause?.code || e.message}).`;
+    return { code: -1, stdout: '', stderr: why, ms: Date.now() - started };
+  }
+}
+
+const runOne = (h, input, { cwd, env }) => (h.type === 'http' ? runHttp(h.url, input, { headers: h.headers, timeout: h.timeout }) : runCommand(h.command, input, { cwd, timeout: h.timeout, env }));
+
 /**
  * 이벤트에 맞는 훅을 모두(동시에) 실행하고 결과를 합친다.
  * 돌려주는 값: {
@@ -104,12 +134,18 @@ export async function runHooks(config, event, payload, { target, cwd, env, log =
   const list = (config?.[event] || []).filter((g) => matches(g.matcher, target)).flatMap((g) => g.hooks);
   if (!list.length) return result;
   const input = { hook_event_name: event, ...payload };
-  const outs = await Promise.all(list.map((h) => runCommand(h.command, input, { cwd, timeout: h.timeout, env }).then((r) => ({ ...r, command: h.command }))));
+  const record = (h, r) => {
+    const run = { event, target: target ?? '', command: h.label, code: r.code, ms: r.ms, stderr: r.stderr.slice(0, 2000), at: Date.now(), async: h.async };
+    log(run);
+    return run;
+  };
+  // 기다리지 않는 훅은 끝나면 기록만 남긴다
+  for (const h of list.filter((x) => x.async)) runOne(h, input, { cwd, env }).then((r) => record(h, r));
+  const outs = await Promise.all(list.filter((x) => !x.async).map((h) => runOne(h, input, { cwd, env }).then((r) => ({ ...r, hook: h }))));
   const rank = { deny: 3, ask: 2, allow: 1 };
   for (const r of outs) {
-    const run = { event, target: target ?? '', command: r.command, code: r.code, ms: r.ms, stderr: r.stderr.slice(0, 2000), at: Date.now() };
+    const run = record(r.hook, r);
     result.runs.push(run);
-    log(run);
     if (r.code === 2) {
       result.block ||= r.stderr.trim() || '훅이 막았습니다.';
       continue;
