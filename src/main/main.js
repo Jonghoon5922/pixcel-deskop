@@ -6,6 +6,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Store } from './store.js';
 import { LlmClient, isLoopback, normalizeBaseUrl, probe } from '../core/llm.js';
 import { runAgent } from '../core/agent.js';
+import { McpServer, McpError, commandLine, parseConfig, toolset } from '../core/mcp.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PAGE = path.join(HERE, '../ui/index.html');
@@ -19,6 +20,8 @@ let win = null;
 let store;
 const chats = new Map(); // 열어 본 대화. 실행 중인 대화와 화면이 같은 객체를 쓴다
 const running = new Map(); // 대화 ID → AbortController
+const servers = new Map(); // MCP 설정 ID → McpServer
+const approvals = new Map(); // 도구 호출 ID → { chat, info, done }
 
 // ---------- LLM 등록 정보 ----------
 
@@ -49,6 +52,79 @@ function keyFor(draft) {
 const chromiumFetch = (url, init) => net.fetch(url, { ...init, credentials: 'omit', cache: 'no-store' });
 const clientFor = (p, apiKey, idleMs) => new LlmClient({ baseUrl: p.baseUrl, model: p.model, apiKey, fetch: chromiumFetch, idleMs });
 
+// ---------- MCP ----------
+
+const mcpConfigs = () => store.settings.mcp;
+
+/** 환경 변수에는 토큰이 들어가는 경우가 많아 키와 같이 암호화해 둔다 */
+function encryptEnv(env) {
+  if (!Object.keys(env).length) return undefined;
+  if (!safeStorage.isEncryptionAvailable()) throw new Error('이 PC에서 암호화를 쓸 수 없어 환경 변수가 있는 서버를 저장하지 않았습니다.');
+  return safeStorage.encryptString(JSON.stringify(env)).toString('base64');
+}
+function decryptEnv(c) {
+  if (!c.envEnc) return {};
+  try {
+    return JSON.parse(safeStorage.decryptString(Buffer.from(c.envEnc, 'base64')));
+  } catch {
+    throw new McpError('저장된 환경 변수를 풀 수 없습니다. 이 서버를 지우고 다시 등록해 주세요.');
+  }
+}
+
+const mcpNotify = () => send('mcp', mcpState());
+
+function startServer(c) {
+  let s = servers.get(c.id);
+  let env;
+  try {
+    env = decryptEnv(c);
+  } catch (e) {
+    s ||= new McpServer({ id: c.id, name: c.name, command: c.command, args: c.args, env: {} }, mcpNotify);
+    servers.set(c.id, s);
+    return s.set('error', e.message);
+  }
+  const cfg = { id: c.id, name: c.name, command: c.command, args: c.args, env };
+  if (s) s.cfg = cfg;
+  else servers.set(c.id, (s = new McpServer(cfg, mcpNotify)));
+  s.start();
+}
+
+const policy = (id, tool) => mcpConfigs().find((c) => c.id === id)?.tools?.[tool] || 'ask';
+
+function mcpState() {
+  return mcpConfigs().map((c) => {
+    const s = servers.get(c.id);
+    return {
+      id: c.id,
+      name: c.name,
+      command: commandLine(c),
+      envKeys: c.envKeys || [],
+      enabled: c.enabled,
+      status: c.enabled ? s?.status || 'stopped' : 'stopped',
+      error: c.enabled ? s?.error || '' : '',
+      log: s?.log || '',
+      tools: (s?.tools || []).map((t) => ({ name: t.name, title: t.title, description: t.description.slice(0, 300), mode: policy(c.id, t.name) })),
+    };
+  });
+}
+
+function askApproval(chat, info, signal) {
+  return new Promise((resolve) => {
+    const done = (answer) => {
+      if (!approvals.has(info.id)) return;
+      approvals.delete(info.id);
+      signal?.removeEventListener('abort', stopped);
+      send('agent', { chat: chat.id, type: 'approval-end', id: info.id, answer });
+      resolve(answer);
+    };
+    const stopped = () => done('stopped');
+    if (signal?.aborted) return resolve('stopped');
+    signal?.addEventListener('abort', stopped, { once: true });
+    approvals.set(info.id, { chat: chat.id, info, done });
+    send('agent', { chat: chat.id, type: 'approval', ...info });
+  });
+}
+
 // ---------- 대화 ----------
 
 function getChat(id) {
@@ -71,6 +147,8 @@ function state() {
     lastFolder: store.settings.lastFolder && fs.existsSync(store.settings.lastFolder) ? store.settings.lastFolder : null,
     chats: store.list(),
     running: [...running.keys()],
+    mcpReady: mcpState().filter((m) => m.status === 'ready').length,
+    mcpCount: mcpConfigs().length,
   };
 }
 
@@ -92,6 +170,8 @@ async function runChat(chat, profile) {
       contextTokens: profile.contextTokens,
       signal: ctl.signal,
       on: emit,
+      external: toolset([...servers.values()].filter((s) => mcpConfigs().some((c) => c.id === s.cfg.id && c.enabled)), policy),
+      approve: (info, signal) => askApproval(chat, info, signal),
     });
     chat.usage = { input: (chat.usage?.input || 0) + r.usage.input, output: (chat.usage?.output || 0) + r.usage.output };
     end = { type: 'end', status: r.status, usage: chat.usage };
@@ -180,7 +260,7 @@ function registerIpc() {
     const chat = getChat(id);
     // 그 대화에서 보던 폴더로 돌아간다
     if (chat.folder && fs.existsSync(chat.folder)) store.settings.lastFolder = chat.folder;
-    return { ...chat, running: running.has(id) };
+    return { ...chat, running: running.has(id), approvals: [...approvals.values()].filter((a) => a.chat === id).map((a) => a.info) };
   });
 
   handle('delete-chat', (id) => {
@@ -208,6 +288,69 @@ function registerIpc() {
   });
 
   handle('stop', (id) => running.get(id)?.abort());
+
+  handle('approve', ({ id, answer }) => {
+    const a = approvals.get(id);
+    if (!a || !['once', 'always', 'deny'].includes(answer)) return;
+    if (answer === 'always') {
+      const c = mcpConfigs().find((x) => x.name === a.info.server);
+      if (c) {
+        c.tools = { ...c.tools, [a.info.tool]: 'auto' };
+        store.saveSettings();
+        mcpNotify();
+      }
+    }
+    a.done(answer);
+  });
+
+  handle('mcp-state', () => mcpState());
+
+  // 등록하기 전에 실행될 명령을 보여 주기 위해 읽기만 한다
+  handle('mcp-preview', (text) => parseConfig(text).map((e) => ({ name: e.name, command: commandLine(e), envKeys: Object.keys(e.env), replaces: mcpConfigs().some((c) => c.name === e.name) })));
+
+  handle('mcp-add', (text) => {
+    for (const e of parseConfig(text)) {
+      const old = mcpConfigs().find((c) => c.name === e.name);
+      const c = { id: old?.id || randomUUID(), name: e.name, command: e.command, args: e.args, envEnc: encryptEnv(e.env), envKeys: Object.keys(e.env), enabled: true, tools: old?.tools || {} };
+      store.settings.mcp = [...mcpConfigs().filter((x) => x.id !== c.id), c];
+      store.saveSettings();
+      startServer(c);
+    }
+    return mcpState();
+  });
+
+  handle('mcp-enable', ({ id, enabled }) => {
+    const c = mcpConfigs().find((x) => x.id === id);
+    if (!c) return mcpState();
+    c.enabled = Boolean(enabled);
+    store.saveSettings();
+    if (c.enabled) startServer(c);
+    else servers.get(id)?.stop();
+    return mcpState();
+  });
+
+  handle('mcp-restart', (id) => {
+    const c = mcpConfigs().find((x) => x.id === id);
+    if (c?.enabled) startServer(c);
+    return mcpState();
+  });
+
+  handle('mcp-remove', (id) => {
+    servers.get(id)?.stop(true);
+    servers.delete(id);
+    store.settings.mcp = mcpConfigs().filter((x) => x.id !== id);
+    store.saveSettings();
+    return mcpState();
+  });
+
+  handle('mcp-tool', ({ id, tool, mode }) => {
+    const c = mcpConfigs().find((x) => x.id === id);
+    if (c && ['off', 'ask', 'auto'].includes(mode)) {
+      c.tools = { ...c.tools, [tool]: mode };
+      store.saveSettings();
+    }
+    return mcpState();
+  });
 
   handle('open-link', async (url) => {
     if (!/^https?:\/\//i.test(url)) return;
@@ -249,9 +392,11 @@ else {
     store = new Store(app.getPath('userData'));
     registerIpc();
     createWindow();
+    for (const c of mcpConfigs()) if (c.enabled) startServer(c);
   });
   app.on('window-all-closed', () => {
     for (const c of running.values()) c.abort();
-    app.quit();
+    // 서버 프로그램이 남지 않도록 닫은 뒤 끝낸다
+    Promise.race([Promise.all([...servers.values()].map((s) => s.stop(true))), new Promise((r) => setTimeout(r, 2000))]).finally(() => app.quit());
   });
 }

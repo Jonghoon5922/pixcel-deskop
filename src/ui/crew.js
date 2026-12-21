@@ -11,6 +11,8 @@ const Crew = (() => {
     flag: six('flag', 3),
     stuck: six('stuck', 4),
     wave: six('wave', 4),
+    hammer: six('hammer', 4),
+    bell: six('bell', 4),
   };
   const TICK = 1000 / 24;
   const SCALE = 2;

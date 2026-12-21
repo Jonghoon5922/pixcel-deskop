@@ -10,6 +10,7 @@
   <aside>
     <button id="new-chat" class="btn">새 대화</button>
     <nav id="chats" aria-label="대화 목록"></nav>
+    <button id="tools" class="server" title="MCP 도구 설정"></button>
     <button id="server" class="server" title="LLM 연결 설정"></button>
   </aside>
 
@@ -74,6 +75,25 @@
         <button type="submit" id="save" class="btn primary">저장</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog id="mcp-dlg" class="wide" aria-labelledby="mcp-title">
+    <div class="dlg-head">
+      <h2 id="mcp-title">도구 (MCP)</h2>
+      <button type="button" id="mcp-close" class="quiet">닫기</button>
+    </div>
+    <p class="note">MCP 서버를 연결하면 픽셀이 그 서버의 도구를 씁니다. 새로 연결한 도구는 실행할 때마다 승인을 받습니다. 도구가 많으면 모델이 잘못 고르기 쉬우니 필요한 것만 켜 두세요.</p>
+    <div id="mcp-list"></div>
+
+    <h3 class="sub">서버 추가</h3>
+    <label for="mcp-text">설정 붙여 넣기 <small>MCP 서버 안내문에 있는 mcpServers 설정</small></label>
+    <textarea id="mcp-text" rows="5" spellcheck="false" placeholder='{ "mcpServers": { "filesystem": { "command": "npx", "args": ["-y", "@modelcontextprotocol/server-filesystem", "C:/Users/me/Documents"] } } }'></textarea>
+    <div id="mcp-preview" class="result" role="status" hidden></div>
+    <div class="actions">
+      <span class="grow"></span>
+      <button type="button" id="mcp-check" class="btn">확인</button>
+      <button type="button" id="mcp-add" class="btn primary" hidden>등록하고 실행</button>
+    </div>
   </dialog>
 
   <script src="../../node_modules/marked/lib/marked.umd.js"></script>

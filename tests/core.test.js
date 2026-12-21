@@ -3,11 +3,13 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { fakeLlm } from './fake-llm.js';
 import { makeFixtures } from './fixtures.js';
 import { LlmClient, ThinkSplitter, normalizeBaseUrl, probe } from '../src/core/llm.js';
 import { runTool, parseCall, isSecret } from '../src/core/tools.js';
 import { runAgent, buildMessages } from '../src/core/agent.js';
+import { McpServer, parseConfig, resultText, toolset, commandLine } from '../src/core/mcp.js';
 
 let base;
 let root;
@@ -201,4 +203,109 @@ test('문맥을 줄여도 도구 호출과 결과의 짝이 맞는다', () => {
   const calls = new Set(out.flatMap((m) => m.tool_calls?.map((c) => c.id) || []));
   for (const m of out) if (m.role === 'tool') assert.ok(calls.has(m.tool_call_id));
   assert.equal(history[2].content.length, 3000);
+});
+
+// ---------- MCP ----------
+
+const FAKE_MCP = fileURLToPath(new URL('fake-mcp.js', import.meta.url));
+
+test('여러 모양의 MCP 설정을 읽는다', () => {
+  const full = parseConfig('{"mcpServers":{"github":{"command":"npx","args":["-y","@modelcontextprotocol/server-github"],"env":{"GITHUB_TOKEN":"x"}}}}');
+  assert.deepEqual(full, [{ name: 'github', command: 'npx', args: ['-y', '@modelcontextprotocol/server-github'], env: { GITHUB_TOKEN: 'x' } }]);
+  assert.equal(parseConfig('"서재": { "command": "uvx", "args": ["seojae-mcp", "serve", "C:/내 서재"] },')[0].name, '서재');
+  assert.equal(parseConfig('{"command":"npx","args":["-y","tokenbill-mcp@latest"]}')[0].name, 'tokenbill-mcp');
+  assert.equal(commandLine(parseConfig('{"a":{"command":"uvx","args":["serve","C:/내 서재"]}}')[0]), 'uvx serve "C:/내 서재"');
+  assert.throws(() => parseConfig('{"remote":{"url":"https://x.dev/mcp"}}'), /원격/);
+  assert.throws(() => parseConfig('{"a":{"command":"x","args":"y"}}'), /문자열 배열/);
+  assert.throws(() => parseConfig('{"a":'), /JSON/);
+});
+
+test('MCP 결과를 글로 바꾼다', () => {
+  assert.equal(resultText({ content: [{ type: 'text', text: 'a' }, { type: 'image', mimeType: 'image/png', data: '' }] }), 'a\n\n[그림 image/png: 이 앱은 아직 전달하지 못합니다]');
+  assert.equal(resultText({ content: [], structuredContent: { n: 1 } }), '{\n "n": 1\n}');
+  assert.equal(resultText({}), '(결과 없음)');
+});
+
+test('MCP 서버에 연결해 도구를 부르고, 꺼진 도구는 넘기지 않는다', async () => {
+  const s = new McpServer({ id: 'a', name: '내 도구', command: process.execPath, args: [FAKE_MCP], env: { SECRET_TOKEN: 't' } });
+  await s.start();
+  try {
+    assert.equal(s.status, 'ready', s.error);
+    assert.deepEqual(s.tools.map((t) => t.name), ['echo', 'move_file', 'broken']);
+    assert.match(s.log, /SECRET_TOKEN=set/);
+    assert.deepEqual(await s.call('echo', { text: '안녕' }), { text: 'echo: 안녕', ok: true });
+    assert.deepEqual(await s.call('broken', {}), { text: 'disk is full', ok: false });
+    const set = toolset([s], (id, tool) => (tool === 'broken' ? 'off' : tool === 'echo' ? 'auto' : 'ask'));
+    // 이름이 한글뿐이면 순번으로 접두어를 만든다
+    assert.deepEqual(set.defs.map((d) => d.function.name), ['mcp1__echo', 'mcp1__move_file']);
+    assert.equal(set.find('mcp1__echo').auto, true);
+    assert.equal(set.find('mcp1__move_file').label, '내 도구 · move_file');
+  } finally {
+    await s.stop();
+  }
+  assert.equal(s.status, 'stopped');
+});
+
+test('MCP 서버가 바로 죽으면 이유를 남긴다', async () => {
+  const s = new McpServer({ id: 'b', name: 'x', command: process.execPath, args: [FAKE_MCP, '--crash'], env: {} });
+  await s.start();
+  assert.equal(s.status, 'error');
+  assert.match(s.log, /cannot open database/);
+  const missing = new McpServer({ id: 'c', name: 'y', command: 'no-such-program-xyz', args: [], env: {} });
+  await missing.start();
+  assert.equal(missing.status, 'error');
+  assert.match(missing.error, /찾을 수 없습니다/);
+});
+
+test('외부 도구는 승인을 받은 뒤에만 실행한다', async () => {
+  const s = new McpServer({ id: 'a', name: 'files', command: process.execPath, args: [FAKE_MCP], env: {} });
+  await s.start();
+  try {
+    const reply = (b, n) => (n === 1 ? { calls: [['files__move_file', { from: 'a.txt', to: 'b/' }], ['files__echo', { text: 'hi' }]] } : { text: '끝' });
+    for (const [answer, ok] of [['deny', false], ['once', true]]) {
+      await withLlm(reply, async (llm, client) => {
+        const history = ask('옮겨 줘');
+        const asked = [];
+        const r = await runAgent({
+          client, caps: CAPS, history, root: null,
+          external: toolset([s], (id, tool) => (tool === 'echo' ? 'auto' : 'ask')),
+          approve: async (info) => { asked.push(info); return answer; },
+        });
+        assert.equal(r.status, 'done');
+        assert.deepEqual(asked.map((a) => [a.server, a.tool, a.args]), [['files', 'move_file', { from: 'a.txt', to: 'b/' }]], '자동 허용한 도구는 묻지 않는다');
+        const [move, echo] = history.filter((m) => m.role === 'tool');
+        assert.equal(move._ok, ok);
+        assert.equal(move._approval, answer);
+        assert.match(move.content, ok ? /moved a.txt -> b\// : /거부/);
+        assert.equal(echo.content, 'echo: hi');
+        assert.equal(echo._label, 'files · echo');
+        // 폴더가 없으면 폴더 도구는 넘기지 않는다
+        assert.deepEqual(llm.requests[0].body.tools.map((t) => t.function.name), ['files__echo', 'files__move_file', 'files__broken']);
+        assert.match(llm.requests[0].body.messages[0].content, /외부 도구/);
+      });
+    }
+  } finally {
+    await s.stop();
+  }
+});
+
+test('승인을 기다리는 중에 멈추면 실행하지 않는다', async () => {
+  const s = new McpServer({ id: 'a', name: 'files', command: process.execPath, args: [FAKE_MCP], env: {} });
+  await s.start();
+  try {
+    await withLlm(() => ({ calls: [['files__move_file', { from: 'a', to: 'b' }]] }), async (llm, client) => {
+      const ctl = new AbortController();
+      const history = ask('옮겨 줘');
+      const r = await runAgent({
+        client, caps: CAPS, history, signal: ctl.signal,
+        external: toolset([s], () => 'ask'),
+        approve: (info, signal) => new Promise((res) => { signal.addEventListener('abort', () => res('stopped')); setTimeout(() => ctl.abort(), 50); }),
+      });
+      assert.equal(r.status, 'stopped');
+      assert.equal(history.at(-1).content, '사용자가 작업을 멈췄습니다.');
+      assert.equal(llm.requests.length, 1);
+    });
+  } finally {
+    await s.stop();
+  }
 });

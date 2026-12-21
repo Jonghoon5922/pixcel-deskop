@@ -57,21 +57,42 @@ const LABEL = {
   search_text: (a) => `내용 찾기: ${a.query || ''}${a.path ? ` (${a.path})` : ''}`,
   read_document: (a) => `읽기: ${a.path || ''}`,
 };
-const toolLabel = (name, args) => (Object.hasOwn(LABEL, name) ? LABEL[name](args || {}) : `알 수 없는 도구: ${name}`);
+const toolLabel = (name, args, label) => label || (Object.hasOwn(LABEL, name) ? LABEL[name](args || {}) : `알 수 없는 도구: ${name}`);
 
-function addTool(id, name, args) {
+function addTool(id, name, args, label) {
   const row = el('details', 'wait');
   const sum = el('summary');
-  sum.append(el('span', 'what', toolLabel(name, args)), el('span', 'got', ''));
+  sum.append(el('span', 'what', toolLabel(name, args, label)), el('span', 'got', ''));
+  // 외부 도구는 무엇을 넘겼는지도 펼쳐 볼 수 있게 한다
+  if (label && args && Object.keys(args).length) row.dataset.args = JSON.stringify(args, null, 1);
   row.append(sum, el('pre'));
   toolRows.set(id, row);
   return append(row);
 }
 function endTool(m) {
-  const row = toolRows.get(m.tool_call_id) || addTool(m.tool_call_id, m._name, toolArgs.get(m.tool_call_id));
+  const row = toolRows.get(m.tool_call_id) || addTool(m.tool_call_id, m._name, toolArgs.get(m.tool_call_id), m._label);
   row.className = m._ok ? '' : 'fail';
   row.querySelector('.got').textContent = m._summary || '';
-  row.querySelector('pre').textContent = m.content;
+  row.querySelector('pre').textContent = row.dataset.args ? `입력:\n${row.dataset.args}\n\n결과:\n${m.content}` : m.content;
+}
+
+/** 외부 도구를 실행해도 되는지 묻는다. 모델이 정한 입력값을 빠짐없이 보여 준다 */
+function addApproval(a) {
+  const box = el('div', 'approve');
+  box.dataset.id = a.id;
+  box.append(el('b', '', '이 도구를 실행할까요?'), el('p', '', `${a.server} 서버의 ${a.tool}`), el('pre', '', JSON.stringify(a.args, null, 2)));
+  const row = el('div', 'row');
+  for (const [answer, text, cls] of [['once', '이번만 허용', 'btn primary'], ['always', '항상 허용', 'btn'], ['deny', '거부', 'quiet danger']]) {
+    const b = el('button', cls, text);
+    b.onclick = () => {
+      for (const x of row.querySelectorAll('button')) x.disabled = true;
+      ask('approve', { id: a.id, answer });
+    };
+    row.append(b);
+  }
+  box.append(row);
+  append(box, true);
+  row.querySelector('button').focus();
 }
 
 function addThink(text) {
@@ -170,6 +191,9 @@ function renderChrome() {
   }
   if (!state.chats.length) nav.append(el('p', 'empty-list', '나눈 대화가 여기에 쌓입니다.'));
 
+  const tools = $('tools');
+  tools.replaceChildren(el('b', '', '도구 (MCP)'), el('span', '', state.mcpCount ? `서버 ${state.mcpCount}개 중 ${state.mcpReady}개 연결됨` : '눌러서 추가하기'));
+
   const p = active();
   const server = $('server');
   server.replaceChildren(el('b', '', p ? p.name : 'LLM 연결 안 됨'));
@@ -232,7 +256,9 @@ async function openChat(id) {
   if (c.running) busy.add(id);
   renderLog();
   renderChrome();
-  if (isBusy()) say('답변을 작성하고 있습니다', 'type');
+  for (const a of c.approvals || []) addApproval(a);
+  if (c.approvals?.length) say('승인을 기다리고 있습니다', 'bell');
+  else if (isBusy()) say('답변을 작성하고 있습니다', 'type');
   else say('', 'idle');
 }
 
@@ -325,8 +351,14 @@ window.pixel.onAgent(async (e) => {
     finishAnswer(e.message, live?.box);
     live = null;
   } else if (e.type === 'tool-start') {
-    addTool(e.id, e.name, e.args);
-    say(toolLabel(e.name, e.args), 'search');
+    addTool(e.id, e.name, e.args, e.label);
+    say(toolLabel(e.name, e.args, e.label), e.label ? 'hammer' : 'search');
+  } else if (e.type === 'approval') {
+    addApproval(e);
+    say('실행해도 되는지 기다리고 있습니다', 'bell');
+  } else if (e.type === 'approval-end') {
+    log.querySelector(`.approve[data-id="${CSS.escape(e.id)}"]`)?.remove();
+    if (e.answer === 'once' || e.answer === 'always') say('도구를 실행하고 있습니다', 'hammer');
   } else if (e.type === 'tool-end') {
     endTool(e.message);
     say('찾은 내용을 확인하고 있습니다', 'type');
@@ -502,6 +534,121 @@ $('delete-profile').onclick = async () => {
 $('cancel').onclick = () => dlg.close();
 dlg.addEventListener('close', () => { job++; for (const id of ['load-models', 'test', 'save']) $(id).disabled = false; });
 $('server').onclick = () => openSettings();
+
+// ---------- MCP 도구 ----------
+
+const mcpDlg = $('mcp-dlg');
+const openLists = new Set(); // 도구 목록을 펼쳐 둔 서버
+const STATUS = { ready: '연결됨', starting: '연결하는 중…', error: '연결 안 됨', stopped: '꺼짐' };
+
+function renderMcp(list) {
+  const box = $('mcp-list');
+  box.replaceChildren();
+  if (!list.length) box.append(el('p', 'note', '아직 연결한 서버가 없습니다. 아래에 설정을 붙여 넣어 추가하세요.'));
+  for (const m of list) {
+    const sec = el('section', 'srv');
+    const head = el('div', 'srv-head');
+    const on = m.tools.filter((t) => t.mode !== 'off').length;
+    head.append(el('span', `lamp ${m.status}`), el('b', '', m.name), el('span', 'st', m.status === 'ready' ? `${STATUS.ready} · 도구 ${m.tools.length}개 중 ${on}개 사용` : STATUS[m.status]), el('span', 'grow'));
+    const btn = (text, fn, cls = 'quiet') => {
+      const b = el('button', cls, text);
+      b.type = 'button';
+      b.onclick = fn;
+      head.append(b);
+      return b;
+    };
+    if (m.enabled) btn('다시 연결', () => mcpDo('mcpRestart', m.id));
+    btn(m.enabled ? '끄기' : '켜기', () => mcpDo('mcpEnable', { id: m.id, enabled: !m.enabled }));
+    const del = btn('삭제', () => {
+      if (!del.classList.contains('sure')) {
+        del.classList.add('sure');
+        del.textContent = '정말 삭제';
+        return;
+      }
+      mcpDo('mcpRemove', m.id);
+    }, 'quiet danger');
+    sec.append(head, el('code', '', m.command));
+    if (m.envKeys.length) sec.append(el('code', '', `환경 변수: ${m.envKeys.join(', ')} (암호화해 저장)`));
+    if (m.error) sec.append(el('p', 'err', m.error));
+    if (m.log && m.status !== 'ready') {
+      const d = el('details');
+      const sum = el('summary');
+      sum.append(el('span', '', '서버가 남긴 메시지'));
+      d.append(sum, el('pre', '', m.log));
+      sec.append(d);
+    }
+    if (m.tools.length) {
+      const d = el('details');
+      d.open = openLists.has(m.id);
+      d.ontoggle = () => (d.open ? openLists.add(m.id) : openLists.delete(m.id));
+      const sum = el('summary');
+      sum.append(el('span', '', `도구 ${m.tools.length}개`));
+      d.append(sum);
+      for (const t of m.tools) {
+        const row = el('div', 'tool');
+        const info = el('div');
+        info.append(el('b', '', t.name), el('span', '', t.description));
+        info.title = t.description;
+        const sel = el('select');
+        sel.setAttribute('aria-label', `${t.name} 사용 방식`);
+        for (const [v, text] of [['ask', '매번 확인'], ['auto', '자동 허용'], ['off', '사용 안 함']]) sel.append(Object.assign(el('option', '', text), { value: v }));
+        sel.value = t.mode;
+        sel.onchange = () => mcpDo('mcpTool', { id: m.id, tool: t.name, mode: sel.value });
+        row.append(info, sel);
+        d.append(row);
+      }
+      sec.append(d);
+    }
+    box.append(sec);
+  }
+}
+
+async function mcpDo(name, arg) {
+  try {
+    renderMcp(await ask(name, arg));
+  } catch (e) {
+    mcpPreview(e.message, 'bad');
+  }
+  state = await ask('state');
+  renderChrome();
+}
+
+function mcpPreview(text, kind = '') {
+  $('mcp-preview').hidden = !text;
+  $('mcp-preview').className = `result ${kind}`;
+  $('mcp-preview').textContent = text;
+}
+
+$('mcp-text').addEventListener('input', () => { $('mcp-add').hidden = true; mcpPreview(''); });
+$('mcp-check').onclick = async () => {
+  try {
+    const list = await ask('mcpPreview', $('mcp-text').value);
+    const lines = list.map((e) => `• ${e.name}${e.replaces ? ' (같은 이름의 서버를 바꿉니다)' : ''}\n  실행 명령: ${e.command}${e.envKeys.length ? `\n  환경 변수: ${e.envKeys.join(', ')}` : ''}`);
+    mcpPreview(`다음 프로그램이 이 PC에서 사용자 권한으로 실행됩니다. 믿을 수 있는 것만 등록하세요.\n\n${lines.join('\n')}`);
+    $('mcp-add').hidden = false;
+  } catch (e) {
+    mcpPreview(e.message, 'bad');
+  }
+};
+$('mcp-add').onclick = async () => {
+  await mcpDo('mcpAdd', $('mcp-text').value);
+  if ($('mcp-preview').classList.contains('bad')) return;
+  $('mcp-text').value = '';
+  $('mcp-add').hidden = true;
+  mcpPreview('');
+};
+$('mcp-close').onclick = () => mcpDlg.close();
+$('tools').onclick = async () => {
+  renderMcp(await ask('mcpState'));
+  mcpPreview('');
+  $('mcp-add').hidden = true;
+  mcpDlg.showModal();
+};
+window.pixel.onMcp(async (list) => {
+  if (mcpDlg.open) renderMcp(list);
+  state = await ask('state');
+  renderChrome();
+});
 
 // ---------- 시작 ----------
 

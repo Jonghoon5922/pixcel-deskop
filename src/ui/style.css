@@ -58,6 +58,7 @@ aside h3 { margin: 12px 8px 4px; color: var(--soft); }
 .server b, .server span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .server span { color: var(--soft); font-size: 12px; }
 .server .warn { color: var(--bad); }
+#tools { padding-bottom: 8px; }
 
 /* ---------- 오른쪽 ---------- */
 main { display: grid; min-height: 0; grid-template-rows: auto minmax(0, 1fr) auto; min-width: 0; background: var(--paper); }
@@ -102,6 +103,13 @@ details pre { margin: 4px 0 10px 14px; padding: 10px 12px; max-height: 260px; ov
 .problem { margin-block: 14px; padding: 10px 14px; border-left: 3px solid var(--bad); background: var(--desk); font-size: 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .problem button { margin: 8px 8px 2px 2px; }
 
+/* 외부 도구 실행 승인 */
+.approve { margin-block: 10px 14px; padding: 12px 14px; background: var(--desk); border-left: 3px solid var(--beanie); font-size: 14px; }
+.approve b { display: block; }
+.approve p { margin: 2px 0 8px; color: var(--soft); overflow-wrap: anywhere; }
+.approve pre { margin: 0 0 10px; padding: 8px 10px; max-height: 220px; overflow: auto; background: var(--paper); font: 12px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+.approve .row { flex-wrap: wrap; }
+
 /* 첫 화면 */
 .hello { padding-top: 10vh; }
 .hello h1 { font: 700 24px/36px var(--dot); margin: 0 0 8px; text-wrap: balance; }
@@ -120,6 +128,27 @@ details pre { margin: 4px 0 10px 14px; padding: 10px 12px; max-height: 260px; ov
 #composer:focus-within { box-shadow: 0 -2px 0 var(--suit), 0 2px 0 var(--suit), -2px 0 0 var(--suit), 2px 0 0 var(--suit); }
 #input { flex: 1; resize: none; border: 0; outline: 0; background: none; padding: 5px 8px; max-height: 200px; line-height: 1.6; }
 #input::placeholder { color: var(--soft); }
+
+/* ---------- MCP 도구 ---------- */
+dialog.wide { width: min(700px, calc(100vw - 40px)); max-height: calc(100vh - 40px); overflow-y: auto; }
+.dlg-head { display: flex; align-items: baseline; }
+.dlg-head h2 { flex: 1; }
+h3.sub { font-size: 15px; margin: 24px 0 0; padding-top: 16px; border-top: 1px solid var(--line); }
+textarea#mcp-text { width: 100%; resize: vertical; padding: 8px 10px; background: var(--desk); border: 1px solid var(--line); border-radius: 2px; font: 12px/1.6 var(--mono); }
+.srv { margin-top: 12px; padding: 10px 12px; background: var(--desk); border-radius: 3px; }
+.srv-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.srv-head b { font-size: 14px; }
+.srv-head .st { font-size: 13px; color: var(--soft); }
+.lamp { width: 8px; height: 8px; flex: none; background: var(--line); }
+.lamp.ready { background: #3d9a5b; } .lamp.starting { background: var(--beanie); } .lamp.error { background: var(--bad); }
+.srv code { display: block; margin-top: 4px; font: 12px/1.5 var(--mono); color: var(--soft); overflow-wrap: anywhere; }
+.srv .err { margin: 6px 0 0; font-size: 13px; color: var(--bad); white-space: pre-wrap; overflow-wrap: anywhere; }
+.srv details { margin-top: 6px; }
+.tool { display: flex; align-items: center; gap: 10px; padding: 5px 0 5px 14px; border-top: 1px solid var(--line); }
+.tool > div { flex: 1; min-width: 0; }
+.tool b { display: block; font: 600 12px/1.5 var(--mono); color: var(--ink); overflow-wrap: anywhere; }
+.tool span { display: block; font-size: 12px; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+select { font: 13px var(--body); color: var(--ink); background: var(--paper); border: 1px solid var(--line); border-radius: 2px; padding: 3px 4px; }
 
 /* ---------- 연결 설정 ---------- */
 dialog { width: min(520px, calc(100vw - 40px)); margin: auto; padding: 22px 24px; background: var(--paper); color: var(--ink); }

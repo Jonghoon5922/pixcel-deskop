@@ -8,6 +8,7 @@ import path from 'node:path';
 import electron from 'electron';
 import { fakeLlm } from './fake-llm.js';
 import { makeFixtures } from './fixtures.js';
+import { fileURLToPath } from 'node:url';
 
 const shots = process.argv[2];
 const PORT = 9337;
@@ -34,6 +35,12 @@ const llm = await fakeLlm((b) => {
   const last = b.messages.at(-1);
   if (b.tools?.[0].function.name === 'get_office_code') return { calls: [['get_office_code', { office: '서울' }]] };
   if (last.content?.includes('"확인"')) return { text: '확인' };
+  const asked = b.messages.findLast((m) => m.role === 'user').content;
+  if (asked.includes('옮겨')) {
+    const done = b.messages.filter((m) => m.role === 'tool').length;
+    if (done < 2) return { calls: [['fake__move_file', { from: `보고서${done + 1}.docx`, to: '보관/' }]] };
+    return { text: '옮겼습니다.' };
+  }
   if (last.content?.includes('길게')) return { text: '아주 긴 답변입니다. '.repeat(200) };
   if (last.content?.includes('고장')) return { status: 500, error: 'CUDA out of memory' };
   const turn = b.messages.slice(b.messages.findLastIndex((m) => m.role === 'user')).filter((m) => m.role === 'assistant').length;
@@ -159,6 +166,44 @@ try {
   await type('f-url', 'http://127.0.0.1:9/v1');
   assert.match(await js(`document.getElementById('url-note').textContent`), /키를 다시/);
   await js(`document.getElementById('cancel').click()`);
+
+  // MCP 서버를 붙여 넣어 등록하고, 승인한 뒤에만 실행되는지 본다
+  const mcpConfig = JSON.stringify({ mcpServers: { fake: { command: process.execPath, args: [fileURLToPath(new URL('fake-mcp.js', import.meta.url))], env: { SECRET_TOKEN: 'mcp-secret-value' } } } });
+  await click('#tools');
+  await until(`document.getElementById('mcp-dlg').open`, 'MCP 창');
+  await type('mcp-text', mcpConfig);
+  await click('#mcp-check');
+  await until(`!document.getElementById('mcp-add').hidden`, '실행 명령 미리 보기');
+  assert.match(await js(`document.getElementById('mcp-preview').textContent`), /fake-mcp\.js[\s\S]*SECRET_TOKEN/);
+  await click('#mcp-add');
+  await until(`document.querySelector('.srv .lamp.ready')`, 'MCP 연결');
+  await js(`document.querySelector('.srv details').open = true`);
+  await shot('9-MCP');
+  await click('#mcp-close');
+  assert.match(await js(`document.getElementById('tools').textContent`), /1개 연결됨/);
+  const withMcp = await fs.readFile(path.join(data, 'settings.json'), 'utf8');
+  assert.ok(!withMcp.includes('mcp-secret-value'), 'MCP 환경 변수를 평문으로 저장하지 않는다');
+
+  await click('#new-chat');
+  await click('#folder-off');
+  await type('input', '보고서를 보관 폴더로 옮겨 줘');
+  await click('#submit');
+  await until(`document.querySelector('.approve')`, '첫 번째 승인 요청');
+  assert.match(await js(`document.querySelector('.approve').innerText`), /fake 서버의 move_file[\s\S]*보고서1\.docx/);
+  assert.equal(await js(`document.getElementById('status').textContent`), '실행해도 되는지 기다리고 있습니다');
+  await shot('10-승인');
+  await click('.approve .quiet.danger');
+  await until(`document.querySelectorAll('.approve').length === 0 || document.querySelector('.approve pre').textContent.includes('보고서2')`, '거부');
+  await until(`document.querySelector('.approve pre')?.textContent.includes('보고서2')`, '두 번째 승인 요청');
+  await click('.approve .btn:not(.primary)'); // 항상 허용
+  await until(`document.getElementById('status').textContent === '다 했습니다'`, 'MCP 답변 끝');
+  const rows = await js(`[...document.querySelectorAll('#log details:not(.think)')].map((d) => d.className + ':' + d.querySelector('.got').textContent)`);
+  assert.deepEqual(rows, ['fail:거부됨', ':완료']);
+  assert.match(await js(`[...document.querySelectorAll('#log details pre')].at(-1).textContent`), /moved 보고서2\.docx -> 보관/);
+  await click('#tools');
+  await until(`document.querySelector('.srv select')`, '도구 목록');
+  assert.equal(await js(`document.querySelectorAll('.srv select')[1].value`), 'auto', '항상 허용을 저장한다');
+  await click('#mcp-close');
 
   await cdp('Emulation.setDeviceMetricsOverride', { width: 720, height: 520, deviceScaleFactor: 1, mobile: false });
   await sleep(200);

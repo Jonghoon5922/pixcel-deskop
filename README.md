@@ -19,6 +19,19 @@ vllm serve <모델> --enable-auto-tool-choice --tool-call-parser <파서>
 
 앱의 왼쪽 아래를 눌러 주소와 모델명을 넣고 연결 시험을 하면 도구 호출이 되는지 알려 준다.
 
+## MCP 도구 추가
+
+왼쪽 아래의 **도구 (MCP)**를 누르고, MCP 서버 안내문에 있는 설정을 그대로 붙여 넣는다. `{"mcpServers": {...}}` 전체, `"이름": {...}` 한 줄, `{"command": ...}` 모두 받는다.
+
+```json
+{ "mcpServers": { "tokenbill": { "command": "npx", "args": ["-y", "tokenbill-mcp@latest"] } } }
+```
+
+- **확인**을 누르면 실행될 명령을 보여 주고, **등록하고 실행**을 눌러야 실행한다. 환경 변수는 암호화해 저장한다.
+- 도구마다 **매번 확인**(기본), **자동 허용**, **사용 안 함**을 고른다. 사용 안 함으로 둔 도구는 모델에 보내지 않는다.
+- 매번 확인인 도구를 모델이 부르면 대화 창에 입력값 전체를 보여 주고 **이번만 허용**, **항상 허용**, **거부** 중에서 고르게 한다.
+- 지금은 이 PC에서 실행하는(stdio) 서버만 지원한다. 원격(HTTP) 서버는 아직 등록할 수 없다.
+
 ## 구조
 
 | 위치 | 역할 |
@@ -37,3 +50,5 @@ vllm serve <모델> --enable-auto-tool-choice --tool-call-parser <파서>
 | 가짜 OpenAI 호환 서버 | 확인됨 |
 | vLLM | 대화, 생각 과정 분리, tool 호출(폴더 보기) 확인됨(2026-12-21). 문서 읽기는 아직 확인하지 않음 |
 | Ollama, SGLang, llama.cpp, LM Studio | 아직 확인하지 않음 |
+
+MCP 서버는 가짜 서버(`tests/fake-mcp.js`), 공식 파일 서버(`npx @modelcontextprotocol/server-filesystem`), 토큰빌(`tokenbill-mcp`)에 연결해 도구 목록을 받았다. 토큰빌은 `list_tasks`를 실제로 호출했다(2026-12-21). 실제 vLLM 모델이 MCP 도구를 고르는 것은 아직 확인하지 않았다.

@@ -29,7 +29,7 @@ export class Store {
       // 읽지 못한 설정을 덮어써서 잃지 않도록 따로 남긴다
       fs.copyFileSync(this.settingsFile, `${this.settingsFile}.broken`);
     }
-    this.settings = { profiles: [], activeProfile: null, lastFolder: null, ...saved };
+    this.settings = { profiles: [], activeProfile: null, lastFolder: null, mcp: [], ...saved };
     this.index = new Map();
     for (const f of fs.readdirSync(this.chatDir)) {
       if (!f.endsWith('.json')) continue;
