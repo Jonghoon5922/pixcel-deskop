@@ -98,7 +98,7 @@ vLLM, Ollama, SGLang, llama.cpp, LM Studio와 OpenAI 호환 업체 API를 지원
 | `list_files` | 허용된 폴더의 파일 목록을 조회한다 |
 | `find_files` | 파일 이름으로 찾는다 |
 | `search_text` | 텍스트 파일의 내용에서 단어를 찾는다 |
-| `read_document` | txt, md, pdf, docx, xlsx에서 텍스트를 추출한다. 긴 문서는 나누어 읽는다 |
+| `read_document` | txt, md, pdf, docx, xlsx, pptx, hwpx, hwp에서 텍스트를 추출한다. 긴 문서는 나누어 읽는다 |
 
 - 사용자가 지정한 폴더 안에서만 동작한다. `..` 경로와 심볼릭 링크를 실제 경로로 바꾼 뒤 범위를 확인한다.
 - `.env`, `.pem`, `.key` 등 인증 정보로 보이는 파일은 목록에는 나오더라도 내용을 읽지 않는다.

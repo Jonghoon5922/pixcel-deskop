@@ -197,7 +197,7 @@ function hello() {
     b.onclick = () => openSettings();
     box.append(b);
   } else if (!folder()) {
-    box.append(el('h1', '', '어떤 폴더를 볼까요?'), el('p', '', '폴더를 열면 안에 있는 PDF, Word, Excel, 텍스트 문서를 찾아 읽고 답합니다. 폴더 밖은 보지 않습니다. 폴더 없이 대화만 해도 됩니다.'));
+    box.append(el('h1', '', '어떤 폴더를 볼까요?'), el('p', '', '폴더를 열면 안에 있는 PDF, Word, Excel, PowerPoint, 한글, 텍스트 문서를 찾아 읽고 답합니다. 폴더 밖은 보지 않습니다. 폴더 없이 대화만 해도 됩니다.'));
     const b = el('button', 'btn primary', '폴더 열기');
     b.onclick = pickFolder;
     box.append(b);

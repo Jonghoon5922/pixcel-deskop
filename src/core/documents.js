@@ -1,11 +1,11 @@
 // 파일에서 텍스트를 뽑는다. 결과는 [{ loc, text }] 이고 loc 는 "3쪽"·"시트 매출" 같은 위치다(없으면 빈 문자열).
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import { unzipSync } from 'fflate';
+import { inflateSync, unzipSync } from 'fflate';
 
 const MAX_FILE = 50 * 1024 * 1024;
 const MAX_UNZIPPED = 150 * 1024 * 1024;
-export const OFFICE = new Set(['.pdf', '.docx', '.xlsx']);
+export const OFFICE = new Set(['.pdf', '.docx', '.xlsx', '.pptx', '.hwpx', '.hwp']);
 
 export class DocumentError extends Error {}
 
@@ -44,7 +44,9 @@ function unzip(buf, want) {
       },
     });
     const dec = new TextDecoder();
-    return (name) => (files[name] ? dec.decode(files[name]) : '');
+    const get = (name) => (files[name] ? dec.decode(files[name]) : '');
+    get.names = Object.keys(files);
+    return get;
   } catch (e) {
     if (e instanceof DocumentError) throw e;
     throw new DocumentError('파일이 손상되었거나 암호로 보호되어 있어 읽을 수 없습니다.');
@@ -128,6 +130,217 @@ function readXlsx(buf) {
   return out;
 }
 
+// ---------- PowerPoint (pptx) ----------
+
+/** DrawingML 글: 단락(a:p)마다 줄을 바꾼다. 슬라이드 번호 같은 필드(a:fld)는 뺀다 */
+function drawingText(xml) {
+  let out = '';
+  for (const [, text, tag] of xml.replace(/<a:fld\b[\s\S]*?<\/a:fld>/g, '').matchAll(/<a:t(?:\s[^>]*)?>([^<]*)<\/a:t>|<(\/a:p|a:br|a:tab)\b[^>]*>/g)) {
+    if (text !== undefined) out += unescapeXml(text);
+    else out += tag === 'a:tab' ? '\t' : '\n';
+  }
+  return out.replace(/\n{3,}/g, '\n\n').trim();
+}
+
+const relsOf = (xml) => new Map([...xml.matchAll(/<Relationship\s([^>]*)>/g)].map((m) => [attr(m[1], 'Id'), { target: attr(m[1], 'Target'), type: attr(m[1], 'Type') }]));
+const joinPath = (dir, target) => {
+  const parts = (target.startsWith('/') ? target.slice(1) : `${dir}/${target}`).split('/');
+  const out = [];
+  for (const x of parts) x === '..' ? out.pop() : x && x !== '.' && out.push(x);
+  return out.join('/');
+};
+
+function readPptx(buf) {
+  const get = unzip(buf, (n) => /^ppt\/(presentation\.xml|_rels\/presentation\.xml\.rels|slides\/slide\d+\.xml|slides\/_rels\/slide\d+\.xml\.rels|notesSlides\/notesSlide\d+\.xml)$/.test(n));
+  const pres = get('ppt/presentation.xml');
+  if (!pres) throw new DocumentError('프레젠테이션의 내용을 찾을 수 없습니다.');
+  const rels = relsOf(get('ppt/_rels/presentation.xml.rels'));
+  // 슬라이드 순서는 presentation.xml 의 목록을 따른다(파일 이름의 번호와 다를 수 있다)
+  const slides = [...pres.matchAll(/<p:sldId\s([^>]*)>/g)].map((m) => rels.get(attr(m[1], 'r:id'))?.target).filter(Boolean).map((t) => joinPath('ppt', t));
+  return slides.map((file, i) => {
+    const name = file.split('/').pop();
+    const notesRel = [...relsOf(get(`ppt/slides/_rels/${name}.rels`)).values()].find((r) => r.type.endsWith('/notesSlide'));
+    const notes = notesRel ? drawingText(get(joinPath('ppt/slides', notesRel.target))) : '';
+    const text = drawingText(get(file));
+    return { loc: `${i + 1}번 슬라이드`, text: notes ? `${text}\n\n(발표자 노트)\n${notes}` : text };
+  });
+}
+
+// ---------- 한글 (hwpx: OWPML, zip 안의 XML) ----------
+
+/** 한글 문서는 표·빈 단락 때문에 공백만 있는 줄이 많다 */
+const tidy = (t) => t.replace(/^[ \t\u3000]+$/gm, '').replace(/\n{3,}/g, '\n\n').trim();
+
+function readHwpx(buf) {
+  const get = unzip(buf, (n) => /^Contents\/(content\.hpf|section\d+\.xml)$/.test(n));
+  // 구역 순서는 content.hpf 의 spine 을 따르고, 없으면 파일 번호 순서
+  const hpf = get('Contents/content.hpf');
+  const hrefs = new Map([...hpf.matchAll(/<(?:\w+:)?item\s([^>]*)>/g)].map((m) => [attr(m[1], 'id'), attr(m[1], 'href')]));
+  let sections = [...hpf.matchAll(/<(?:\w+:)?itemref\s([^>]*)>/g)].map((m) => hrefs.get(attr(m[1], 'idref'))).filter((h) => /section\d+\.xml$/.test(h || '')).map((h) => joinPath('', h));
+  if (!sections.length) sections = get.names.filter((n) => /^Contents\/section\d+\.xml$/.test(n)).sort((a, b) => Number(/\d+/.exec(a)) - Number(/\d+/.exec(b)));
+  if (!sections.length) throw new DocumentError('한글 문서의 본문을 찾을 수 없습니다.');
+  return sections.map((file, i) => {
+    let out = '';
+    let inText = false;
+    // 글(hp:t) 안에는 탭·줄바꿈 같은 요소가 섞여 있다
+    for (const [, open, close, tag, text] of get(file).matchAll(/(<hp:t(?:\s[^>]*)?(?<!\/)>)|(<\/hp:t>)|<(\/hp:p|hp:tab|hp:lineBreak)\b[^>]*>|([^<]+)/g)) {
+      if (open) inText = true;
+      else if (close) inText = false;
+      else if (tag) out += tag === 'hp:tab' ? '\t' : '\n';
+      else if (text && inText) out += unescapeXml(text);
+    }
+    return { loc: sections.length > 1 ? `${i + 1}구역` : '', text: tidy(out) };
+  });
+}
+
+// ---------- 한글 (hwp 5.0: OLE 복합 문서 안의 압축된 레코드) ----------
+
+/** OLE 복합 문서(CFB)에서 스트림을 꺼낸다. 경로는 ['BodyText', 'Section0'] 처럼 준다 */
+function readCfb(buf) {
+  if (buf.length < 512 || buf.readUInt32LE(0) !== 0xe011cfd0 || buf.readUInt32LE(4) !== 0xe11ab1a1) throw new DocumentError('한글 문서 형식이 아니거나 파일이 손상되었습니다.');
+  const END = 0xfffffffa;
+  const ss = 1 << buf.readUInt16LE(30);
+  const ms = 1 << buf.readUInt16LE(32);
+  const sectors = Math.floor(buf.length / ss) - 1;
+  const sector = (i) => {
+    if (i >= sectors) throw new DocumentError('파일이 손상되어 읽을 수 없습니다.');
+    return buf.subarray((i + 1) * ss, (i + 2) * ss);
+  };
+  const difat = [];
+  for (let k = 0; k < 109; k++) difat.push(buf.readUInt32LE(76 + 4 * k));
+  for (let d = buf.readUInt32LE(68), n = 0; d < END && n < sectors; n++) {
+    const s = sector(d);
+    for (let k = 0; k < ss / 4 - 1; k++) difat.push(s.readUInt32LE(4 * k));
+    d = s.readUInt32LE(ss - 4);
+  }
+  const fat = [];
+  for (const f of difat.filter((x) => x < END)) {
+    const s = sector(f);
+    for (let k = 0; k < ss / 4; k++) fat.push(s.readUInt32LE(4 * k));
+  }
+  const chain = (start, table, limit) => {
+    const out = [];
+    for (let i = start; i < END; i = table[i]) {
+      if (out.length > limit || i >= table.length) throw new DocumentError('파일이 손상되어 읽을 수 없습니다.');
+      out.push(i);
+    }
+    return out;
+  };
+  const big = (start) => Buffer.concat(chain(start, fat, sectors).map(sector));
+  const dir = big(buf.readUInt32LE(48));
+  const entries = [];
+  for (let o = 0; o + 128 <= dir.length; o += 128) {
+    const len = dir.readUInt16LE(o + 64);
+    entries.push({ name: dir.subarray(o, o + Math.max(0, len - 2)).toString('utf16le'), type: dir[o + 66], left: dir.readUInt32LE(o + 68), right: dir.readUInt32LE(o + 72), child: dir.readUInt32LE(o + 76), start: dir.readUInt32LE(o + 116), size: dir.readUInt32LE(o + 120) });
+  }
+  const root = entries[0];
+  if (!root) throw new DocumentError('파일이 손상되어 읽을 수 없습니다.');
+  const cutoff = buf.readUInt32LE(56);
+  let mini = null;
+  const miniParts = () => {
+    if (mini) return mini;
+    const table = big(buf.readUInt32LE(60));
+    const miniFat = Array.from({ length: table.length / 4 }, (_, k) => table.readUInt32LE(4 * k));
+    mini = { fat: miniFat, data: root.start < END ? big(root.start) : Buffer.alloc(0) };
+    return mini;
+  };
+  const kids = (idx) => {
+    const out = [];
+    const walk = (i, depth) => {
+      if (i >= entries.length || depth > entries.length) return;
+      const e = entries[i];
+      walk(e.left, depth + 1);
+      out.push(e);
+      walk(e.right, depth + 1);
+    };
+    walk(entries[idx].child, 0);
+    return out;
+  };
+  const find = (names) => {
+    let idx = 0;
+    for (const n of names) {
+      const hit = kids(idx).find((e) => e.name.toLowerCase() === n.toLowerCase());
+      if (!hit) return null;
+      idx = entries.indexOf(hit);
+    }
+    return entries[idx];
+  };
+  const read = (e) => {
+    if (e.size > MAX_UNZIPPED) throw new DocumentError('문서가 너무 커서 읽지 않았습니다.');
+    if (e.size >= cutoff) return big(e.start).subarray(0, e.size);
+    const m = miniParts();
+    const parts = chain(e.start, m.fat, m.fat.length).map((i) => m.data.subarray(i * ms, (i + 1) * ms));
+    return Buffer.concat(parts).subarray(0, e.size);
+  };
+  return {
+    get: (names) => {
+      const e = find(names);
+      return e && e.type === 2 ? read(e) : null;
+    },
+    list: (names) => {
+      const e = find(names);
+      return e ? kids(entries.indexOf(e)).filter((x) => x.type === 2).map((x) => x.name) : [];
+    },
+  };
+}
+
+const HWPTAG_PARA_TEXT = 0x10 + 51;
+// 글자 8개(16바이트)를 차지하는 조절 문자(인라인·확장). 9 는 탭이다
+const WIDE_CONTROL = new Set([1, 2, 3, 4, 5, 6, 7, 8, 9, 11, 12, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]);
+
+function hwpParagraph(data) {
+  let out = '';
+  for (let i = 0; i + 1 < data.length; i += 2) {
+    const c = data.readUInt16LE(i);
+    if (c >= 32) out += String.fromCharCode(c);
+    else if (WIDE_CONTROL.has(c)) {
+      if (c === 9) out += '\t';
+      i += 14;
+    } else if (c === 10) out += '\n';
+    else if (c === 24) out += '-';
+    else if (c === 30 || c === 31) out += ' ';
+  }
+  return out;
+}
+
+function readHwp(buf) {
+  const cfb = readCfb(buf);
+  const header = cfb.get(['FileHeader']);
+  if (!header || !header.subarray(0, 17).toString('latin1').startsWith('HWP Document File')) throw new DocumentError('한글 문서 형식이 아니거나 파일이 손상되었습니다.');
+  const flags = header.readUInt32LE(36);
+  if (flags & 2) throw new DocumentError('암호로 보호된 한글 문서라 읽을 수 없습니다.');
+  if (flags & 4) throw new DocumentError('배포용 한글 문서라 내용을 읽을 수 없습니다. 한글에서 일반 문서나 hwpx·PDF로 저장한 파일이 필요합니다.');
+  const names = cfb.list(['BodyText']).filter((n) => /^Section\d+$/.test(n)).sort((a, b) => Number(a.slice(7)) - Number(b.slice(7)));
+  if (!names.length) throw new DocumentError('한글 문서의 본문을 찾을 수 없습니다.');
+  return names.map((name, k) => {
+    let data = cfb.get(['BodyText', name]);
+    if (flags & 1) {
+      try {
+        data = Buffer.from(inflateSync(data));
+      } catch {
+        throw new DocumentError('한글 문서의 본문을 풀 수 없습니다. 파일이 손상되었을 수 있습니다.');
+      }
+    }
+    if (data.length > MAX_UNZIPPED) throw new DocumentError('압축을 푼 크기가 너무 커서 읽지 않았습니다.');
+    const paras = [];
+    for (let o = 0; o + 4 <= data.length; ) {
+      const h = data.readUInt32LE(o);
+      let size = h >>> 20;
+      o += 4;
+      if (size === 0xfff) {
+        if (o + 4 > data.length) break;
+        size = data.readUInt32LE(o);
+        o += 4;
+      }
+      if ((h & 0x3ff) === HWPTAG_PARA_TEXT) paras.push(hwpParagraph(data.subarray(o, o + size)));
+      o += size;
+    }
+    return { loc: names.length > 1 ? `${k + 1}구역` : '', text: tidy(paras.join('\n')) };
+  });
+}
+
+// ---------- PDF ----------
+
 async function readPdf(buf) {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const task = pdfjs.getDocument({ data: new Uint8Array(buf), verbosity: 0 });
@@ -164,6 +377,9 @@ export async function extract(file) {
   if (ext === '.pdf') segments = await readPdf(buf);
   else if (ext === '.docx') segments = readDocx(buf);
   else if (ext === '.xlsx') segments = readXlsx(buf);
+  else if (ext === '.pptx') segments = readPptx(buf);
+  else if (ext === '.hwpx') segments = readHwpx(buf);
+  else if (ext === '.hwp') segments = readHwp(buf);
   else segments = [{ loc: '', text: decodeText(buf).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n') }];
 
   if (!segments.some((s) => s.text.trim())) {

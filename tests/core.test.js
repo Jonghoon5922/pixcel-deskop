@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fakeLlm } from './fake-llm.js';
 import { makeFixtures } from './fixtures.js';
+import * as docs from './doc-fixtures.js';
 import { LlmClient, ThinkSplitter, normalizeBaseUrl, probe } from '../src/core/llm.js';
 import http from 'node:http';
 import { runTool, parseCall, isSecret, htmlToText, builtinDefs } from '../src/core/tools.js';
@@ -66,6 +67,32 @@ test('문서 형식별로 텍스트를 읽는다', async () => {
   assert.match(await read('규정/travel-policy.pdf'), /\[2쪽\]\nLodging limit is 120 USD/);
   assert.match(await read('옛메모.txt'), /출장 메모/);
   await assert.rejects(read('규정/scan.pdf'), /스캔한 문서/);
+});
+
+test('PowerPoint 와 한글(hwpx·hwp) 문서를 읽는다', async () => {
+  const dir = path.join(base, 'formats');
+  await fs.mkdir(dir, { recursive: true });
+  const files = { '발표.pptx': docs.pptx(), '규정.hwpx': docs.hwpx(), '규정.hwp': docs.hwp(), '큰구역.hwp': docs.hwp({ compressed: false }), '배포용.hwp': docs.hwp({ flags: 4 }), '암호.hwp': docs.hwp({ flags: 2 }), '옛문서.doc': Buffer.from('x') };
+  for (const [n, b] of Object.entries(files)) await fs.writeFile(path.join(dir, n), b);
+  const read = async (p) => (await runTool('read_document', { path: p }, { root: dir })).text;
+
+  // 슬라이드는 presentation.xml 의 순서대로, 발표자 노트를 붙이고 슬라이드 번호 필드는 뺀다
+  const pptx = await read('발표.pptx');
+  assert.match(pptx, /\[1번 슬라이드\]\n출장 정책 개요\n숙박비 & 일비\n둘째 줄\n\n\(발표자 노트\)\n발표할 때 숙박비를 강조한다\n\n\[2번 슬라이드\]\n질문과 답변/);
+  // 구역은 content.hpf 의 spine 순서, 글 안의 탭·줄바꿈 요소를 살린다
+  assert.match(await read('규정.hwpx'), /\[1구역\]\n국내 출장\t숙박비 12만 원\n사원 & 대리\n일비 3만 원\n\n\[2구역\]\n부록/);
+  // 압축된 본문(미니 스트림)과 압축하지 않은 큰 구역(일반 섹터). 표 같은 조절 문자는 건너뛴다
+  for (const f of ['규정.hwp', '큰구역.hwp']) {
+    const t = await read(f);
+    assert.match(t, /\[1구역\]\n출장비 규정\n국내 숙박비\t12만 원\n표 다음 글\n특수 공백-줄표/, f);
+    assert.match(t, new RegExp(`\\[2구역\\]\\n둘째 구역\\n${'가'.repeat(2500)}`), f);
+  }
+  await assert.rejects(read('배포용.hwp'), /배포용 한글 문서/);
+  await assert.rejects(read('암호.hwp'), /암호로 보호된/);
+  await assert.rejects(read('옛문서.doc'), /옛 Office 형식/);
+  // 내용 검색도 새 형식 안을 찾는다
+  const { text } = await runTool('search_text', { query: '숙박비' }, { root: dir });
+  for (const f of ['발표.pptx', '규정.hwpx', '규정.hwp']) assert.ok(text.includes(f), `${f} 를 찾는다: ${text}`);
 });
 
 test('파일 이름 검색은 최근에 수정한 순서로 날짜와 함께 보여 준다', async () => {

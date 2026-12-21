@@ -209,7 +209,11 @@ PixelCrew는 훅으로 상태(일하는 중, 승인 대기, 끝남)와 도구 �
 
 - 설정과 대화는 `%APPDATA%\PixelDesktop`에 저장한다. API 키는 암호화하지만 대화는 암호화하지 않는다.
 - API 키와 MCP 환경 변수는 Electron `safeStorage`의 비동기 API(Windows는 DPAPI)로 암호화한다. 예전 판이 동기 API로 암호화한 값도 그대로 풀리고, 운영체제가 다시 암호화하라고 하면 새로 암호화해 저장한다. 암호화된 값은 그 PC의 그 Windows 계정에서만 풀린다.
-- 읽을 수 있는 형식은 텍스트, PDF, docx, xlsx다. 스캔한 PDF와 hwp, pptx는 읽지 못한다.
+- 읽을 수 있는 형식은 텍스트, PDF, docx, xlsx, pptx, hwpx, hwp다(`src/core/documents.js`).
+  - pptx: `presentation.xml`의 순서대로 슬라이드를 읽고, 발표자 노트를 붙인다. 슬라이드 번호 필드는 뺀다.
+  - hwpx: `Contents/content.hpf`의 spine 순서대로 구역을 읽는다.
+  - hwp(5.0): OLE 복합 문서를 직접 읽어 `BodyText/Section*`의 문단 글(`HWPTAG_PARA_TEXT`)을 뽑는다. 표·그림 같은 조절 문자는 건너뛰고, 탭은 살린다. 암호가 걸린 문서와 배포용 문서는 읽지 못한다고 알린다. 공개된 실제 한글 문서 두 개(리포트 양식, 정부 보도자료)로 확인했다.
+  - 스캔한 PDF(글자가 그림인 것)와 옛 Office 형식(doc, xls, ppt)은 읽지 못한다.
 
 ## 서빙 프로그램 확인 상태
 

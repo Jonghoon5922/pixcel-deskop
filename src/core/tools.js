@@ -395,14 +395,14 @@ const TOOLS = {
   },
 
   read_document: {
-    def: def('read_document', '파일의 내용을 읽는다. 텍스트, PDF, Word(docx), Excel(xlsx)을 지원한다. 길면 나누어 주므로, 안내된 offset 으로 이어서 읽는다.', {
+    def: def('read_document', '파일의 내용을 읽는다. 텍스트, PDF, Word(docx), Excel(xlsx), PowerPoint(pptx), 한글(hwp, hwpx)을 지원한다. 길면 나누어 주므로, 안내된 offset 으로 이어서 읽는다.', {
       path: str('파일의 상대 경로'),
       offset: { type: 'integer', description: '읽기 시작할 글자 위치. 처음에는 생략한다' },
     }, ['path']),
     async run({ path: p, offset = 0 }, { root, maxChars = 12_000 }) {
       const { real, rel } = await resolveIn(root, p);
       if (isSecret(rel)) throw new ToolError('인증 정보가 들어 있을 수 있는 파일이라 읽지 않습니다.');
-      if (/\.(doc|xls|ppt|pptx|hwp|hwpx)$/i.test(rel)) throw new ToolError('아직 지원하지 않는 형식입니다. PDF, docx, xlsx 로 저장한 파일이 필요합니다.');
+      if (/\.(doc|xls|ppt)$/i.test(rel)) throw new ToolError('옛 Office 형식(doc, xls, ppt)은 아직 지원하지 않습니다. docx, xlsx, pptx 나 PDF 로 저장한 파일이 필요합니다.');
       const segments = await extract(real);
       const all = segments.map((s) => (s.loc ? `[${s.loc}]\n${s.text}` : s.text)).join('\n\n');
       if (offset > 0 && offset >= all.length) throw new ToolError(`문서의 끝을 넘었습니다. 전체 길이는 ${all.length}자입니다.`);
