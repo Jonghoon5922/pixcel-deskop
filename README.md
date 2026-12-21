@@ -24,7 +24,32 @@ PIXEL_APP_EXE=dist/win-unpacked/PixelDesktop.exe node tests/app-check.mjs   # �
 - electron-builder의 NSIS 원클릭 설치 파일이다. 사용자 폴더(`%LOCALAPPDATA%\Programs\pixel-desktop`)에 관리자 권한 없이 설치하고, 시작 메뉴와 바탕 화면에 **픽셀 데스크탑** 바로 가기를 만든다. 설정과 대화는 소스 실행과 같은 `%APPDATA%\PixelDesktop`을 쓰고, 제거해도 남는다.
 - 아이콘(`build/icon.ico`, 창 아이콘 `src/main/icon.png`)은 `scripts/make-icon.js`가 크루 그림에서 만든다. PixelCrew 아이콘과 구분되게 작업복을 파란색으로 칠한다.
 - 코드 서명은 하지 않는다. 처음 실행할 때 SmartScreen 경고가 뜰 수 있다.
-- 버전은 `package.json`의 `version`을 올린 뒤 만들고, GitHub Releases에 `v<버전>` 태그로 올린다.
+- 버전은 `package.json`의 `version`을 올린 뒤 만든다.
+
+### 자동 업데이트
+
+설치 파일로 깐 앱은 `electron-updater`로 GitHub Releases(`build.publish`: Jonghoon5922/pixcel-deskop)에서 새 버전을 확인한다(`src/main/updater.js`).
+
+- 켠 뒤 10초에 한 번, 그 뒤로 4시간마다 확인한다. 새 버전이 있으면 바로 받고, 머리글에 받는 진행률을 보인다.
+- 다 받으면 머리글에 **새 버전 x.y.z · 다시 시작해 업데이트** 단추가 뜬다. 누르면 답변을 멈추고 MCP 서버를 닫고 `SessionEnd` 훅을 보낸 뒤 설치하고 다시 켠다. 답하는 중에는 누를 수 없다. 누르지 않고 앱을 끄면 끌 때 조용히 설치된다.
+- 소스 실행(`npm start`)에서는 확인하지 않는다. 확인에 실패하면(저장소가 비공개이거나 오프라인) 기록만 남기고 화면에는 알리지 않는다.
+- **저장소가 비공개인 동안에는 자동 업데이트가 동작하지 않는다.** GitHub가 로그인하지 않은 요청에 Releases를 보여 주지 않기 때문이다. 앱에 토큰을 넣어 배포하면 설치 파일을 가진 누구나 저장소를 읽을 수 있으므로 넣지 않는다. 저장소를 공개하면 그때부터 동작한다.
+- 환경 변수: `PIXEL_NO_UPDATE=1`은 확인을 끈다(점검 스크립트가 쓴다). `PIXEL_UPDATE_URL=<주소>`는 GitHub 대신 그 주소(`latest.yml`과 설치 파일이 있는 폴더)에서 받는다(시험용).
+
+**배포 순서:**
+
+1. `package.json`의 `version`을 올리고 `npm run dist`를 실행한다.
+2. 포장된 앱을 점검한다(위 명령).
+3. 새 버전이 옛 버전을 실제로 업데이트하는지 본다. 옛 설치 파일과 새 `dist` 폴더를 주면, 옛 버전을 설치하고 로컬 서버로 업데이트한 뒤 제거한다.
+
+   ```bash
+   node tests/update-check.mjs <옛 PixelDesktop-Setup.exe> dist
+   ```
+4. 릴리스에 설치 파일, `.blockmap`, `latest.yml` 세 파일을 함께 올린다. `latest.yml`이 없으면 앱이 새 버전을 찾지 못한다.
+
+   ```bash
+   gh release create v<버전> dist/PixelDesktop-Setup-<버전>.exe dist/PixelDesktop-Setup-<버전>.exe.blockmap dist/latest.yml
+   ```
 
 ## vLLM 서버 준비
 

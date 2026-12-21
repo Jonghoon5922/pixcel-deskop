@@ -789,6 +789,29 @@ $('hook-save').onclick = async () => {
     hookResult(e.message, 'bad');
   }
 };
+// ---------- 자동 업데이트 ----------
+// 새 버전을 다 받으면 머리글에 단추를 띄운다. 받는 중에는 진행률만 조용히 보인다
+
+function renderUpdate(u) {
+  const b = $('update');
+  b.hidden = !['downloading', 'ready'].includes(u.state);
+  b.disabled = u.state !== 'ready';
+  b.classList.toggle('primary', u.state === 'ready');
+  b.textContent = u.state === 'ready' ? `새 버전 ${u.version} · 다시 시작해 업데이트` : `새 버전 받는 중 ${u.percent}%`;
+  b.title = `지금 버전 ${u.current}`;
+}
+window.pixel.onUpdate(renderUpdate);
+$('update').onclick = async () => {
+  try {
+    $('update').disabled = true;
+    $('update').textContent = '업데이트를 설치합니다…';
+    await ask('updateInstall');
+  } catch (e) {
+    say(e.message, 'stuck', 4000);
+    renderUpdate(await ask('updateState'));
+  }
+};
+
 window.pixel.onHooks((h) => { if (mcpDlg.open) renderHooks(h, true); });
 function renderBuiltin(list) {
   const box = $('builtin-list');
@@ -929,6 +952,7 @@ window.pixel.onMcp(async (list) => {
   state = await ask('state');
   busy = new Set(state.running);
   renderChrome();
+  renderUpdate(await ask('updateState'));
   newChat();
   if (state.profiles.length) say('안녕하세요', 'wave', 3000);
 })();

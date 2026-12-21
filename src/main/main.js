@@ -12,6 +12,7 @@ import { EVENTS, HookConfigError, parseHooks, runHooks } from '../core/hooks.js'
 import { CHOICES, modeOf } from '../core/tools.js';
 import { loadInstructions, Memory, MemoryError, INSTRUCTION_FILES } from '../core/context.js';
 import { scanSkills, scanAgents, skillBody, slashOf } from '../core/skills.js';
+import { installUpdate, startUpdates, updateStatus } from './updater.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PAGE = path.join(HERE, '../ui/index.html');
@@ -382,6 +383,12 @@ function handle(name, fn) {
 function registerIpc() {
   handle('state', () => state());
 
+  handle('update-state', () => updateStatus());
+  handle('update-install', () => {
+    if (running.size) throw new Error('답변이 끝난 뒤에 다시 눌러 주세요.');
+    return installUpdate(shutdown);
+  });
+
   handle('models', (draft) => clientFor({ ...draft, model: '' }, keyFor(draft), 15_000).listModels());
 
   handle('probe', async (draft) => {
@@ -651,11 +658,18 @@ else {
     registerIpc();
     createWindow();
     for (const c of mcpConfigs()) if (c.enabled) startServer(c);
+    startUpdates({ app, send });
   });
-  app.on('window-all-closed', () => {
+  app.on('window-all-closed', () => shutdown().finally(() => app.quit()));
+}
+
+/** 끝내기 전 정리: 답변을 멈추고, 서버 프로그램이 남지 않도록 닫고, 열었던 대화의 SessionEnd 훅을 보낸다(최대 3초) */
+let shutting = null;
+function shutdown() {
+  shutting ||= (() => {
     for (const c of running.values()) c.abort();
-    // 서버 프로그램이 남지 않도록 닫고, 열었던 대화의 SessionEnd 훅을 보낸 뒤 끝낸다
     const ends = [...sessions].filter((id) => chats.has(id)).map((id) => hooksFor(chats.get(id), activeProfile())('SessionEnd', { reason: 'prompt_input_exit' }, 'prompt_input_exit'));
-    Promise.race([Promise.all([...servers.values()].map((s) => s.stop(true)).concat(ends)), new Promise((r) => setTimeout(r, 3000))]).finally(() => app.quit());
-  });
+    return Promise.race([Promise.all([...servers.values()].map((s) => s.stop(true)).concat(ends)), new Promise((r) => setTimeout(r, 3000))]).catch(() => {});
+  })();
+  return shutting;
 }

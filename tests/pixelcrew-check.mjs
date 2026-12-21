@@ -72,7 +72,7 @@ try {
   assert.ok(mine?.connected && mine.installed, `서버가 보는 커넥터 상태: ${JSON.stringify(mine)}`);
 
   // 3. 픽셀 데스크탑
-  const app = run(electron, ['.', `--remote-debugging-port=${CDP_PORT}`], { env: { ...env, PIXEL_DESKTOP_DATA: data }, cwd: path.join(import.meta.dirname, '..') });
+  const app = run(electron, ['.', `--remote-debugging-port=${CDP_PORT}`], { env: { ...env, PIXEL_DESKTOP_DATA: data, PIXEL_NO_UPDATE: '1' }, cwd: path.join(import.meta.dirname, '..') });
   let page;
   for (let i = 0; i < 60 && !page; i++) {
     await sleep(250);

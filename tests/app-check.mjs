@@ -82,7 +82,7 @@ const llm = await fakeLlm((b) => {
 
 // PIXEL_APP_EXE 에 포장된 exe(dist/win-unpacked/PixelDesktop.exe)를 주면 그 앱을 점검한다
 const exe = process.env.PIXEL_APP_EXE;
-const app = spawn(exe || electron, [...(exe ? [] : ['.']), `--remote-debugging-port=${PORT}`], { env: { ...process.env, PIXEL_DESKTOP_DATA: data }, stdio: ['ignore', 'pipe', 'pipe'] });
+const app = spawn(exe || electron, [...(exe ? [] : ['.']), `--remote-debugging-port=${PORT}`], { env: { ...process.env, PIXEL_DESKTOP_DATA: data, PIXEL_NO_UPDATE: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
 let output = '';
 app.stdout.on('data', (d) => { output += d; });
 app.stderr.on('data', (d) => { output += d; });

@@ -34,8 +34,11 @@ contextBridge.exposeInMainWorld('pixel', {
   memorySave: call('memory-save'),
   hookState: call('hook-state'),
   hookSave: call('hook-save'),
+  updateState: call('update-state'),
+  updateInstall: call('update-install'),
   onAgent: (fn) => ipcRenderer.on('agent', (_e, data) => fn(data)),
   onMcp: (fn) => ipcRenderer.on('mcp', (_e, data) => fn(data)),
   onBuiltin: (fn) => ipcRenderer.on('builtin', (_e, data) => fn(data)),
   onHooks: (fn) => ipcRenderer.on('hooks', (_e, data) => fn(data)),
+  onUpdate: (fn) => ipcRenderer.on('update', (_e, data) => fn(data)),
 });

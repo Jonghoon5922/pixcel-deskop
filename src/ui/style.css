@@ -72,6 +72,8 @@ header { display: flex; align-items: center; gap: 6px; padding: 10px 20px; borde
 .folder { border: 0; background: none; padding: 6px 8px; color: var(--suit); max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .folder:hover:not(:disabled) { background: var(--suit-wash); }
 .usage { margin-left: auto; color: var(--soft); }
+.btn.update { padding: 5px 10px; font-size: 12px; }
+.btn.update:disabled { color: var(--soft); box-shadow: none; background: none; }
 
 #log { overflow-y: auto; padding: 24px 24px 8px; }
 #log > * { max-width: 740px; margin-inline: auto; }
