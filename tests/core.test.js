@@ -10,6 +10,7 @@ import { LlmClient, ThinkSplitter, normalizeBaseUrl, probe } from '../src/core/l
 import { runTool, parseCall, isSecret } from '../src/core/tools.js';
 import { runAgent, buildMessages } from '../src/core/agent.js';
 import { McpServer, parseConfig, resultText, toolset, commandLine } from '../src/core/mcp.js';
+import { parseHooks, runHooks } from '../src/core/hooks.js';
 
 let base;
 let root;
@@ -308,4 +309,106 @@ test('승인을 기다리는 중에 멈추면 실행하지 않는다', async () 
   } finally {
     await s.stop();
   }
+});
+
+// ---------- 훅 ----------
+
+const FAKE_HOOK = fileURLToPath(new URL('fake-hook.js', import.meta.url));
+const hookCmd = (mode, logFile = '') => `node "${FAKE_HOOK}" ${mode} ${logFile ? `"${logFile}"` : ''}`;
+const hooksOf = (spec) => parseHooks({ hooks: Object.fromEntries(Object.entries(spec).map(([ev, list]) => [ev, list.map(([matcher, mode, file]) => ({ matcher, hooks: [{ type: 'command', command: hookCmd(mode, file), timeout: 2 }] }))])) });
+const hookRunner = (config, cwd) => (event, payload, target) => runHooks(config, event, { session_id: 's1', cwd, ...payload }, { target, cwd });
+const readLog = async (f) => (await fs.readFile(f, 'utf8').catch(() => '')).trim().split('\n').filter(Boolean).map((l) => JSON.parse(l));
+
+test('훅 설정을 확인한다', () => {
+  assert.throws(() => parseHooks('{"hooks":{"PreTooluse":[]}}'), /지원하지 않는 이벤트/);
+  assert.throws(() => parseHooks({ hooks: { Stop: [{ hooks: [{ type: 'prompt' }] }] } }), /type/);
+  assert.throws(() => parseHooks({ hooks: { PreToolUse: [{ matcher: '(', hooks: [] }] } }), /정규식/);
+  assert.deepEqual(parseHooks(''), {});
+  assert.equal(parseHooks({ Stop: [{ hooks: [{ type: 'command', command: 'x' }] }] }).Stop[0].hooks[0].timeout, 60);
+});
+
+test('훅의 종료 코드와 JSON 출력을 Claude Code 와 같게 읽는다', async () => {
+  const log = path.join(base, 'hook-a.jsonl');
+  const config = hooksOf({ PreToolUse: [['read_.*', 'block', log], ['list_files', 'allow'], ['mcp__a__.*', 'deny']], UserPromptSubmit: [['', 'context']], Stop: [['', 'crash']] });
+  const run = hookRunner(config, base);
+  const blocked = await run('PreToolUse', { tool_name: 'read_document', tool_input: { path: 'a.pdf' } }, 'read_document');
+  assert.equal(blocked.block, '위험한 작업입니다');
+  const [ev] = await readLog(log);
+  assert.equal(ev.hook_event_name, 'PreToolUse');
+  assert.deepEqual(ev.tool_input, { path: 'a.pdf' });
+  assert.equal((await run('PreToolUse', { tool_name: 'list_files' }, 'list_files')).decision, 'allow');
+  assert.equal((await run('PreToolUse', { tool_name: 'mcp__a__b' }, 'mcp__a__b')).block, '정책상 금지');
+  assert.equal((await run('PreToolUse', { tool_name: 'search_text' }, 'search_text')).runs.length, 0, 'matcher 는 전체 일치로 본다');
+  assert.deepEqual((await run('UserPromptSubmit', { prompt: 'x' })).context, ['참고: 회사 규정 v3 기준으로 답할 것']);
+  const crashed = await run('Stop', {}, '');
+  assert.equal(crashed.block, null, '종료 코드 1은 막지 않는다');
+  assert.equal(crashed.runs[0].code, 1);
+});
+
+test('오래 걸리는 훅은 시간 제한에서 끊는다', async () => {
+  const r = await hookRunner(hooksOf({ Stop: [['', 'slow']] }), base)('Stop', {}, '');
+  assert.equal(r.runs[0].code, -1);
+  assert.match(r.runs[0].stderr, /2초/);
+});
+
+test('도구 훅이 막고, 입력을 바꾸고, 승인을 요구한다', async () => {
+  const s = new McpServer({ id: 'a', name: 'files', command: process.execPath, args: [FAKE_MCP], env: {} });
+  await s.start();
+  const log = path.join(base, 'hook-b.jsonl');
+  try {
+    const config = hooksOf({
+      PreToolUse: [['mcp__files__echo', 'rewrite', log], ['mcp__files__move_file', 'allow'], ['search_text', 'block'], ['list_files', 'ask']],
+      PostToolUse: [['mcp__files__echo', 'post-note', log]],
+    });
+    const reply = (b, n) => (n === 1 ? { calls: [['files__echo', { text: '원래 글' }], ['files__move_file', { from: 'a', to: 'b' }], ['search_text', { query: 'x' }], ['list_files', {}]] } : { text: '끝' });
+    await withLlm(reply, async (llm, client) => {
+      const history = ask('해 줘');
+      const asked = [];
+      await runAgent({
+        client, caps: CAPS, history, root,
+        external: toolset([s], (id, tool) => (tool === 'echo' ? 'auto' : 'ask')),
+        approve: async (info) => { asked.push(info.tool); return 'deny'; },
+        hook: hookRunner(config, root),
+      });
+      const [echo, move, search, list] = history.filter((m) => m.role === 'tool');
+      assert.match(echo.content, /^echo: 훅이 바꾼 글\n\n\[훅이 남긴 내용\]\n결과를 표로 정리할 것$/);
+      assert.equal(move.content, 'moved a -> b', '훅이 allow 를 주면 묻지 않는다');
+      assert.match(search.content, /훅이 이 도구의 실행을 막았습니다: 위험한 작업입니다/);
+      assert.equal(search._summary, '훅이 막음');
+      assert.deepEqual(asked, ['list_files'], '훅이 ask 를 주면 내장 도구도 묻는다');
+      assert.equal(list._summary, '거부됨');
+      const events = await readLog(log);
+      assert.deepEqual(events.map((e) => [e.hook_event_name, e.tool_name]), [['PreToolUse', 'mcp__files__echo'], ['PostToolUse', 'mcp__files__echo']]);
+      assert.equal(events[1].tool_response.content, 'echo: 훅이 바꾼 글');
+      assert.equal(events[1].tool_response.is_error, false);
+    });
+  } finally {
+    await s.stop();
+  }
+});
+
+test('Stop 훅이 막으면 한 번 더 일하고, continue:false 면 멈춘다', async () => {
+  await withLlm((b, n) => ({ text: `답 ${n}` }), async (llm, client) => {
+    const history = ask('써 줘');
+    const r = await runAgent({ client, caps: CAPS, history, root, hook: hookRunner(hooksOf({ Stop: [['', 'stop-once']] }), root) });
+    assert.equal(r.status, 'done');
+    assert.deepEqual(history.map((m) => [m.role, m.content]), [['user', '써 줘'], ['assistant', '답 1'], ['user', '[훅의 요청] 요약을 한 줄 더 붙여 주세요'], ['assistant', '답 2']]);
+    assert.equal(history[2]._hook, true);
+  });
+  await withLlm((b) => (b.tools ? { calls: [['list_files', {}], ['list_files', {}]] } : { text: '끝' }), async (llm, client) => {
+    const history = ask('봐 줘');
+    const r = await runAgent({ client, caps: CAPS, history, root, hook: hookRunner(hooksOf({ PostToolUse: [['', 'halt']] }), root) });
+    assert.equal(r.status, 'hook-stop');
+    assert.equal(r.reason, '근무 시간이 끝났습니다');
+    assert.equal(llm.requests.length, 1);
+    assert.match(history.at(-1).content, /훅이 작업을 멈춰 실행하지 않았습니다/);
+  });
+});
+
+test('UserPromptSubmit 훅의 참고 내용은 그 질문과 함께 보내고, 막힌 질문은 보내지 않는다', () => {
+  const msgs = buildMessages('sys', [
+    { role: 'user', content: '막힌 질문', _blocked: '금지' },
+    { role: 'user', content: '질문', _context: '참고 내용' },
+  ], 10_000);
+  assert.deepEqual(msgs.slice(1), [{ role: 'user', content: '질문\n\n<hook-context>\n참고 내용\n</hook-context>' }]);
 });

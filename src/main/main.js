@@ -1,12 +1,14 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, net, safeStorage, shell } from 'electron';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Store } from './store.js';
 import { LlmClient, isLoopback, normalizeBaseUrl, probe } from '../core/llm.js';
 import { runAgent } from '../core/agent.js';
 import { McpServer, McpError, commandLine, parseConfig, toolset } from '../core/mcp.js';
+import { EVENTS, HookConfigError, parseHooks, runHooks } from '../core/hooks.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PAGE = path.join(HERE, '../ui/index.html');
@@ -22,6 +24,8 @@ const chats = new Map(); // 열어 본 대화. 실행 중인 대화와 화면이
 const running = new Map(); // 대화 ID → AbortController
 const servers = new Map(); // MCP 설정 ID → McpServer
 const approvals = new Map(); // 도구 호출 ID → { chat, info, done }
+const sessions = new Set(); // 이번에 실행한 뒤로 SessionStart 를 보낸 대화
+const hookLog = []; // 최근 훅 실행 기록
 
 // ---------- LLM 등록 정보 ----------
 
@@ -125,6 +129,56 @@ function askApproval(chat, info, signal) {
   });
 }
 
+// ---------- 훅 ----------
+
+const hooksFile = () => path.join(app.getPath('userData'), 'hooks.json');
+let hookCache = { mtime: -1, config: {}, error: '' };
+
+/** 다른 프로그램(PixelCrew 등)이 파일을 고쳐도 바로 반영되도록 바뀌었을 때만 다시 읽는다 */
+function hookConfig() {
+  let mtime = 0;
+  try {
+    mtime = fs.statSync(hooksFile()).mtimeMs;
+  } catch { /* 파일이 없으면 훅이 없다 */ }
+  if (mtime !== hookCache.mtime) {
+    try {
+      hookCache = { mtime, config: mtime ? parseHooks(fs.readFileSync(hooksFile(), 'utf8')) : {}, error: '' };
+    } catch (e) {
+      hookCache = { mtime, config: {}, error: `hooks.json을 읽지 못해 훅을 실행하지 않습니다: ${e.message}` };
+    }
+  }
+  return hookCache;
+}
+
+/** 대화 하나에 대한 훅 실행기. 넘기는 값은 Claude Code 훅 입력과 같은 이름을 쓴다 */
+function hooksFor(chat, profile) {
+  const cwd = chat.folder && fs.existsSync(chat.folder) ? chat.folder : os.homedir();
+  return (event, payload = {}, target) => {
+    const { config } = hookConfig();
+    if (!config[event]?.length) return Promise.resolve({ block: null, decision: null, context: [], updatedInput: null, stop: null, runs: [] });
+    const base = { session_id: chat.id, transcript_path: store.file(chat.id), cwd, permission_mode: 'default', app: 'pixel-desktop', model: profile?.model || '' };
+    return runHooks(config, event, { ...base, ...payload }, {
+      target,
+      cwd,
+      env: { PIXEL_DESKTOP: '1', CLAUDE_PROJECT_DIR: cwd },
+      log: (run) => {
+        hookLog.unshift(run);
+        hookLog.length = Math.min(hookLog.length, 50);
+        send('hooks', hookState());
+      },
+    });
+  };
+}
+
+function hookState() {
+  const { config, error } = hookConfig();
+  let text = '';
+  try {
+    text = fs.readFileSync(hooksFile(), 'utf8');
+  } catch { /* 없음 */ }
+  return { file: hooksFile(), text, error, count: Object.values(config).reduce((n, g) => n + g.reduce((m, x) => m + x.hooks.length, 0), 0), events: EVENTS, log: hookLog };
+}
+
 // ---------- 대화 ----------
 
 function getChat(id) {
@@ -148,11 +202,12 @@ function state() {
     chats: store.list(),
     running: [...running.keys()],
     mcpReady: mcpState().filter((m) => m.status === 'ready').length,
+    hookCount: hookState().count,
     mcpCount: mcpConfigs().length,
   };
 }
 
-async function runChat(chat, profile) {
+async function runChat(chat, profile, isNew) {
   const ctl = new AbortController();
   running.set(chat.id, ctl);
   const emit = (e) => {
@@ -160,8 +215,23 @@ async function runChat(chat, profile) {
     if (e.type === 'message' || e.type === 'tool-end') store.save(chat);
     send('agent', { chat: chat.id, ...e });
   };
+  const hook = hooksFor(chat, profile);
   let end;
   try {
+    const prompt = chat.messages.at(-1);
+    const context = [];
+    if (!sessions.has(chat.id)) {
+      sessions.add(chat.id);
+      const r = await hook('SessionStart', { source: isNew ? 'startup' : 'resume' }, isNew ? 'startup' : 'resume');
+      context.push(...r.context);
+    }
+    const sub = await hook('UserPromptSubmit', { prompt: prompt.content });
+    context.push(...sub.context);
+    if (context.length) prompt._context = context.join('\n\n');
+    if (sub.block || sub.stop) {
+      prompt._blocked = sub.block || sub.stop;
+      throw Object.assign(new Error(`훅이 이 요청을 막았습니다: ${prompt._blocked}`), { kind: 'hook' });
+    }
     const r = await runAgent({
       client: clientFor(profile, decryptKey(profile)),
       caps: profile.caps || {},
@@ -171,12 +241,16 @@ async function runChat(chat, profile) {
       signal: ctl.signal,
       on: emit,
       external: toolset([...servers.values()].filter((s) => mcpConfigs().some((c) => c.id === s.cfg.id && c.enabled)), policy),
-      approve: (info, signal) => askApproval(chat, info, signal),
+      approve: (info, signal) => {
+        hook('Notification', { message: `픽셀이 도구 실행 승인을 기다립니다: ${info.label}`, notification_type: 'permission_prompt' }, 'permission_prompt');
+        return askApproval(chat, info, signal);
+      },
+      hook,
     });
     chat.usage = { input: (chat.usage?.input || 0) + r.usage.input, output: (chat.usage?.output || 0) + r.usage.output };
-    end = { type: 'end', status: r.status, usage: chat.usage };
+    end = { type: 'end', status: r.status, usage: chat.usage, reason: r.reason };
   } catch (e) {
-    end = { type: 'end', status: 'error', error: e.message, kind: e.kind };
+    end = { type: 'end', status: 'error', error: e.message, kind: e.kind, blocked: chat.messages.at(-1)?._blocked };
   }
   running.delete(chat.id);
   if (chats.get(chat.id) !== chat) return;
@@ -265,6 +339,7 @@ function registerIpc() {
 
   handle('delete-chat', (id) => {
     running.get(id)?.abort();
+    if (sessions.delete(id) && chats.has(id)) hooksFor(chats.get(id), activeProfile())('SessionEnd', { reason: 'clear' }, 'clear');
     chats.delete(id);
     store.remove(id);
     return state();
@@ -276,6 +351,7 @@ function registerIpc() {
     const profile = activeProfile();
     if (!profile) throw new Error('먼저 LLM을 연결해 주세요.');
     if (id && running.has(id)) throw new Error('아직 답변을 작성하고 있습니다.');
+    const isNew = !id;
     const chat = id ? getChat(id) : { id: randomUUID(), title: content.replace(/\s+/g, ' ').slice(0, 40), created: Date.now(), messages: [] };
     chats.set(chat.id, chat);
     // 폴더 경로는 화면이 보낸 값이 아니라 선택 창에서 고른 값만 쓴다
@@ -283,7 +359,7 @@ function registerIpc() {
     chat.messages.push({ role: 'user', content });
     chat.lastError = undefined;
     store.save(chat);
-    runChat(chat, profile);
+    runChat(chat, profile, isNew);
     return { id: chat.id, title: chat.title, folder: chat.folder };
   });
 
@@ -304,6 +380,19 @@ function registerIpc() {
   });
 
   handle('mcp-state', () => mcpState());
+
+  handle('hook-state', () => hookState());
+
+  handle('hook-save', (text) => {
+    const src = String(text || '');
+    try {
+      if (src.trim()) parseHooks(src);
+    } catch (e) {
+      throw new Error(e instanceof HookConfigError ? e.message : `JSON 형식이 올바르지 않습니다: ${e.message}`);
+    }
+    fs.writeFileSync(hooksFile(), src.trim() ? `${src.trim()}\n` : '{ "hooks": {} }\n');
+    return hookState();
+  });
 
   // 등록하기 전에 실행될 명령을 보여 주기 위해 읽기만 한다
   handle('mcp-preview', (text) => parseConfig(text).map((e) => ({ name: e.name, command: commandLine(e), envKeys: Object.keys(e.env), replaces: mcpConfigs().some((c) => c.name === e.name) })));
@@ -396,7 +485,8 @@ else {
   });
   app.on('window-all-closed', () => {
     for (const c of running.values()) c.abort();
-    // 서버 프로그램이 남지 않도록 닫은 뒤 끝낸다
-    Promise.race([Promise.all([...servers.values()].map((s) => s.stop(true))), new Promise((r) => setTimeout(r, 2000))]).finally(() => app.quit());
+    // 서버 프로그램이 남지 않도록 닫고, 열었던 대화의 SessionEnd 훅을 보낸 뒤 끝낸다
+    const ends = [...sessions].filter((id) => chats.has(id)).map((id) => hooksFor(chats.get(id), activeProfile())('SessionEnd', { reason: 'prompt_input_exit' }, 'prompt_input_exit'));
+    Promise.race([Promise.all([...servers.values()].map((s) => s.stop(true)).concat(ends)), new Promise((r) => setTimeout(r, 3000))]).finally(() => app.quit());
   });
 }

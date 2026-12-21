@@ -10,7 +10,7 @@
   <aside>
     <button id="new-chat" class="btn">새 대화</button>
     <nav id="chats" aria-label="대화 목록"></nav>
-    <button id="tools" class="server" title="MCP 도구 설정"></button>
+    <button id="tools" class="server" title="MCP 도구와 훅 설정"></button>
     <button id="server" class="server" title="LLM 연결 설정"></button>
   </aside>
 
@@ -79,7 +79,7 @@
 
   <dialog id="mcp-dlg" class="wide" aria-labelledby="mcp-title">
     <div class="dlg-head">
-      <h2 id="mcp-title">도구 (MCP)</h2>
+      <h2 id="mcp-title">도구와 훅</h2>
       <button type="button" id="mcp-close" class="quiet">닫기</button>
     </div>
     <p class="note">MCP 서버를 연결하면 픽셀이 그 서버의 도구를 씁니다. 새로 연결한 도구는 실행할 때마다 승인을 받습니다. 도구가 많으면 모델이 잘못 고르기 쉬우니 필요한 것만 켜 두세요.</p>
@@ -94,6 +94,20 @@
       <button type="button" id="mcp-check" class="btn">확인</button>
       <button type="button" id="mcp-add" class="btn primary" hidden>등록하고 실행</button>
     </div>
+
+    <h3 class="sub">훅</h3>
+    <p class="note">정해진 때에 명령을 실행합니다. 형식은 Claude Code 훅과 같아서, Claude Code용 훅 스크립트(예: PixelCrew)를 그대로 쓸 수 있습니다. 명령은 표준 입력으로 이벤트 JSON을 받고, 종료 코드 2로 끝나면 그 동작을 막습니다.</p>
+    <p class="note">이벤트: <span id="hook-events"></span><br>설정 파일: <code id="hook-file"></code></p>
+    <textarea id="hook-text" rows="7" spellcheck="false" placeholder='{ "hooks": { "PreToolUse": [ { "matcher": "mcp__.*", "hooks": [ { "type": "command", "command": "node C:/PixelCrew/emit.js --agent pixel-desktop" } ] } ] } }'></textarea>
+    <div id="hook-result" class="result" role="status" hidden></div>
+    <div class="actions">
+      <span class="grow"></span>
+      <button type="button" id="hook-save" class="btn">훅 저장</button>
+    </div>
+    <details id="hook-log-box">
+      <summary><span>최근 실행 기록</span></summary>
+      <div id="hook-log"></div>
+    </details>
   </dialog>
 
   <script src="../../node_modules/marked/lib/marked.umd.js"></script>

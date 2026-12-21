@@ -23,6 +23,9 @@ contextBridge.exposeInMainWorld('pixel', {
   mcpRestart: call('mcp-restart'),
   mcpRemove: call('mcp-remove'),
   mcpTool: call('mcp-tool'),
+  hookState: call('hook-state'),
+  hookSave: call('hook-save'),
   onAgent: (fn) => ipcRenderer.on('agent', (_e, data) => fn(data)),
   onMcp: (fn) => ipcRenderer.on('mcp', (_e, data) => fn(data)),
+  onHooks: (fn) => ipcRenderer.on('hooks', (_e, data) => fn(data)),
 });

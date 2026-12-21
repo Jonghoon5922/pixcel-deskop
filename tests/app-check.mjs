@@ -184,6 +184,22 @@ try {
   const withMcp = await fs.readFile(path.join(data, 'settings.json'), 'utf8');
   assert.ok(!withMcp.includes('mcp-secret-value'), 'MCP 환경 변수를 평문으로 저장하지 않는다');
 
+  // 훅을 저장해 두고, 이어지는 MCP 작업에서 PixelCrew 가 받을 이벤트가 나가는지 본다
+  const hookLog = path.join(base, 'hook-events.jsonl');
+  const hookCmd = (mode) => `node "${fileURLToPath(new URL('fake-hook.js', import.meta.url))}" ${mode} "${hookLog}"`;
+  const all = (mode) => [{ hooks: [{ type: 'command', command: hookCmd(mode) }] }];
+  const hooksJson = { hooks: { SessionStart: all('log'), UserPromptSubmit: all('guard'), PreToolUse: [{ matcher: 'mcp__.*', hooks: [{ type: 'command', command: hookCmd('log') }] }], PostToolUse: all('log'), PostToolUseFailure: all('log'), Notification: all('log'), Stop: all('log') } };
+  await click('#tools');
+  await until(`document.getElementById('mcp-dlg').open`, '도구와 훅 창');
+  await type('hook-text', '{"hooks":{"PreTooluse":[]}}');
+  await click('#hook-save');
+  await until(`document.getElementById('hook-result').textContent.includes('지원하지 않는 이벤트')`, '잘못된 훅 설정 알림');
+  await type('hook-text', JSON.stringify(hooksJson, null, 2));
+  await click('#hook-save');
+  await until(`document.getElementById('hook-result').textContent.includes('훅 7개')`, '훅 저장');
+  await click('#mcp-close');
+  assert.match(await js(`document.getElementById('tools').textContent`), /훅 7개/);
+
   await click('#new-chat');
   await click('#folder-off');
   await type('input', '보고서를 보관 폴더로 옮겨 줘');
@@ -200,9 +216,26 @@ try {
   const rows = await js(`[...document.querySelectorAll('#log details:not(.think)')].map((d) => d.className + ':' + d.querySelector('.got').textContent)`);
   assert.deepEqual(rows, ['fail:거부됨', ':완료']);
   assert.match(await js(`[...document.querySelectorAll('#log details pre')].at(-1).textContent`), /moved 보고서2\.docx -> 보관/);
+  const events = (await fs.readFile(hookLog, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+  const names = events.map((e) => e.hook_event_name + (e.tool_name ? `:${e.tool_name}` : '') + (e.notification_type ? `:${e.notification_type}` : ''));
+  assert.deepEqual(names, ['SessionStart', 'UserPromptSubmit', 'PreToolUse:mcp__fake__move_file', 'Notification:permission_prompt', 'PostToolUseFailure:mcp__fake__move_file', 'PreToolUse:mcp__fake__move_file', 'Notification:permission_prompt', 'PostToolUse:mcp__fake__move_file', 'Stop']);
+  assert.ok(events.every((e) => e.session_id === events[0].session_id && e.app === 'pixel-desktop' && e.cwd));
+  assert.equal(events[0].source, 'startup');
+
+  await type('input', '금지된 내용을 알려 줘');
+  await click('#submit');
+  await until(`document.querySelector('.user.blocked')`, '훅이 막은 질문');
+  assert.match(await js(`document.getElementById('log').innerText`), /훅이 이 요청을 막았습니다: 금지어가 들어 있습니다/);
+  await until(`document.getElementById('submit').textContent === '보내기'`, '막힌 뒤 입력 가능');
+  await shot('11-훅');
+
   await click('#tools');
   await until(`document.querySelector('.srv select')`, '도구 목록');
   assert.equal(await js(`document.querySelectorAll('.srv select')[1].value`), 'auto', '항상 허용을 저장한다');
+  await js(`document.getElementById('hook-log-box').open = true`);
+  assert.ok(await js(`document.querySelectorAll('.hook-run').length >= 9`), '훅 실행 기록');
+  assert.match(await js(`document.getElementById('hook-log').innerText`), /막음/);
+  await shot('12-훅기록');
   await click('#mcp-close');
 
   await cdp('Emulation.setDeviceMetricsOverride', { width: 720, height: 520, deviceScaleFactor: 1, mobile: false });

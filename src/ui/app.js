@@ -45,11 +45,14 @@ function append(node, force) {
   return node;
 }
 
-function addUser(text) {
-  const row = el('div', 'user');
+function addUser(text, blocked) {
+  const row = el('div', blocked ? 'user blocked' : 'user');
   row.append(el('p', '', text));
   append(row, true);
+  if (blocked) addHookNote(`훅이 이 요청을 막았습니다: ${blocked}`);
 }
+/** 훅이 모델에게 더 하라고 요청했거나 무언가를 막았을 때 보여 준다 */
+const addHookNote = (text) => append(el('div', 'hook-note', text));
 
 const LABEL = {
   list_files: (a) => `폴더 보기: ${a.path || '맨 위'}`,
@@ -192,7 +195,10 @@ function renderChrome() {
   if (!state.chats.length) nav.append(el('p', 'empty-list', '나눈 대화가 여기에 쌓입니다.'));
 
   const tools = $('tools');
-  tools.replaceChildren(el('b', '', '도구 (MCP)'), el('span', '', state.mcpCount ? `서버 ${state.mcpCount}개 중 ${state.mcpReady}개 연결됨` : '눌러서 추가하기'));
+  const parts = [];
+  if (state.mcpCount) parts.push(`MCP ${state.mcpCount}개 중 ${state.mcpReady}개 연결됨`);
+  if (state.hookCount) parts.push(`훅 ${state.hookCount}개`);
+  tools.replaceChildren(el('b', '', '도구와 훅'), el('span', '', parts.join(' · ') || '눌러서 추가하기'));
 
   const p = active();
   const server = $('server');
@@ -224,7 +230,8 @@ function renderLog() {
 }
 
 function drawMessage(m) {
-  if (m.role === 'user') return addUser(m.content);
+  if (m.role === 'user' && m._hook) return addHookNote(m.content);
+  if (m.role === 'user') return addUser(m.content, m._blocked);
   if (m.role === 'tool') return endTool(m);
   for (const c of m.tool_calls || []) {
     try { toolArgs.set(c.id, JSON.parse(c.function.arguments)); } catch { /* 표시만 비운다 */ }
@@ -344,6 +351,9 @@ window.pixel.onAgent(async (e) => {
     $('status').textContent = live.text ? '답변을 쓰고 있습니다' : '생각하고 있습니다';
     // 조각마다 다시 그리지 않고 화면 주기에 맞춘다
     frame ||= requestAnimationFrame(paintLive);
+  } else if (e.type === 'message' && e.message.role === 'user') {
+    addHookNote(e.message.content);
+    say('훅의 요청으로 이어서 작업합니다', 'type');
   } else if (e.type === 'message') {
     cancelAnimationFrame(frame);
     paintLive();
@@ -365,12 +375,19 @@ window.pixel.onAgent(async (e) => {
   } else if (e.type === 'end') {
     live = null;
     if (e.usage) chat.usage = e.usage;
-    if (e.status === 'error') {
+    if (e.status === 'error' && e.blocked) {
+      [...log.querySelectorAll('.user')].at(-1)?.classList.add('blocked');
+      addHookNote(`훅이 이 요청을 막았습니다: ${e.blocked}`);
+      say('훅이 요청을 막았습니다', 'stuck', 6000);
+    } else if (e.status === 'error') {
       addProblem(e.error);
       say('문제가 생겼습니다', 'stuck', 8000);
     } else if (e.status === 'stopped') say('멈췄습니다', 'idle');
     else if (e.status === 'limit') say('도구 호출 한도에 닿아 여기까지 확인했습니다', 'flag', 6000);
-    else if (e.status === 'bad-tools') say('모델이 도구를 잘못 호출해 확인을 마치지 못했습니다', 'stuck', 8000);
+    else if (e.status === 'hook-stop') {
+      addHookNote(`훅이 작업을 멈췄습니다: ${e.reason || ''}`);
+      say('훅이 작업을 멈췄습니다', 'stuck', 6000);
+    } else if (e.status === 'bad-tools') say('모델이 도구를 잘못 호출해 확인을 마치지 못했습니다', 'stuck', 8000);
     else say('다 했습니다', 'flag', 4000);
     renderChrome();
   }
@@ -638,8 +655,45 @@ $('mcp-add').onclick = async () => {
   mcpPreview('');
 };
 $('mcp-close').onclick = () => mcpDlg.close();
+
+function renderHooks(h, keepText) {
+  $('hook-file').textContent = h.file;
+  $('hook-events').textContent = h.events.join(', ');
+  if (!keepText) $('hook-text').value = h.text;
+  if (h.error) hookResult(h.error, 'bad');
+  const box = $('hook-log');
+  box.replaceChildren();
+  if (!h.log.length) box.append(el('p', 'note', '아직 실행한 훅이 없습니다.'));
+  for (const r of h.log) {
+    const row = el('div', 'hook-run');
+    row.append(el('span', '', new Date(r.at).toLocaleTimeString('ko')), el('span', '', `${r.event}${r.target ? ` (${r.target})` : ''}`), el('code', '', r.command), el('span', r.code === 0 ? '' : 'bad', r.code === 0 ? `${r.ms}ms` : r.code === 2 ? '막음' : `오류 ${r.code}`));
+    row.title = r.command;
+    if (r.code !== 0 && r.stderr) row.append(el('pre', '', r.stderr));
+    box.append(row);
+  }
+}
+function hookResult(text, kind = '') {
+  $('hook-result').hidden = !text;
+  $('hook-result').className = `result ${kind}`;
+  $('hook-result').textContent = text;
+}
+$('hook-text').addEventListener('input', () => hookResult(''));
+$('hook-save').onclick = async () => {
+  try {
+    const h = await ask('hookSave', $('hook-text').value);
+    renderHooks(h);
+    hookResult(h.count ? `저장했습니다. 훅 ${h.count}개가 다음 동작부터 실행됩니다.` : '저장했습니다. 등록된 훅이 없습니다.');
+    state = await ask('state');
+    renderChrome();
+  } catch (e) {
+    hookResult(e.message, 'bad');
+  }
+};
+window.pixel.onHooks((h) => { if (mcpDlg.open) renderHooks(h, true); });
 $('tools').onclick = async () => {
   renderMcp(await ask('mcpState'));
+  hookResult('');
+  renderHooks(await ask('hookState'));
   mcpPreview('');
   $('mcp-add').hidden = true;
   mcpDlg.showModal();

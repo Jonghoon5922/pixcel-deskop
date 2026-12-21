@@ -32,6 +32,30 @@ vllm serve <모델> --enable-auto-tool-choice --tool-call-parser <파서>
 - 매번 확인인 도구를 모델이 부르면 대화 창에 입력값 전체를 보여 주고 **이번만 허용**, **항상 허용**, **거부** 중에서 고르게 한다.
 - 지금은 이 PC에서 실행하는(stdio) 서버만 지원한다. 원격(HTTP) 서버는 아직 등록할 수 없다.
 
+## 훅
+
+**도구와 훅** 창의 훅 칸에 쓰거나, `%APPDATA%\PixelDesktop\hooks.json`을 직접 고친다. 파일이 바뀌면 다음 동작부터 바로 반영된다. 형식은 Claude Code 훅과 같다.
+
+```json
+{ "hooks": { "PreToolUse": [ { "matcher": "mcp__.*", "hooks": [ { "type": "command", "command": "node C:/project/PixelCrew/emit.js --agent pixel-desktop", "timeout": 10 } ] } ] } }
+```
+
+| 이벤트 | 언제 | 넘기는 값(공통 값 외) |
+|---|---|---|
+| `SessionStart` | 대화에서 처음 보낼 때. 앱을 다시 켠 뒤 이어 쓰면 `resume` | `source` |
+| `UserPromptSubmit` | 질문을 보낼 때 | `prompt` |
+| `PreToolUse` | 도구를 실행하기 전 | `tool_name`, `tool_input`, `tool_use_id` |
+| `PostToolUse` | 도구가 성공한 뒤 | 위 값과 `tool_response: { content, is_error }` |
+| `PostToolUseFailure` | 도구가 실패했거나 사용자가 거부·중단했을 때 | 위 값과 `error`, `is_interrupt` |
+| `Notification` | 승인을 기다릴 때 | `message`, `notification_type: "permission_prompt"` |
+| `Stop` | 답변을 마쳤을 때 | `stop_hook_active`, `pixel_usage` |
+| `SessionEnd` | 대화를 지우거나 앱을 끌 때 | `reason` (`clear`, `prompt_input_exit`) |
+
+- 공통 값: `hook_event_name`, `session_id`(대화 ID), `transcript_path`(대화 JSON 파일), `cwd`(연 폴더, 없으면 홈 폴더), `permission_mode`, `app: "pixel-desktop"`, `model`
+- MCP 도구의 `tool_name`은 Claude Code처럼 `mcp__서버__도구`다. `matcher`는 정규식이며 전체 일치로 본다.
+- 종료 코드 2는 막는다(표준 오류가 이유). JSON 출력의 `decision: "block"`, `continue: false`, `hookSpecificOutput.permissionDecision`(`allow`·`deny`·`ask`), `updatedInput`, `additionalContext`를 읽는다.
+- `transcript_path`는 Claude Code의 기록 형식(JSONL)이 아니라 픽셀 데스크탑의 대화 JSON이다. PixelCrew 어댑터는 이 차이를 따로 다뤄야 한다.
+
 ## 구조
 
 | 위치 | 역할 |

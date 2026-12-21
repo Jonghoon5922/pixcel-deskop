@@ -3,6 +3,7 @@ import { toolDefs, parseCall, runTool, ToolError } from './tools.js';
 import { DocumentError } from './documents.js';
 
 const MAX_BAD = 3;
+const NO_HOOK = { block: null, decision: null, context: [], updatedInput: null, stop: null, runs: [] };
 
 export function systemPrompt({ root, tools, external = false, now = new Date() }) {
   const lines = [
@@ -43,8 +44,13 @@ const cost = (m) => estimate((m.content || '') + (m.tool_calls ? JSON.stringify(
 /** 저장용 필드(_로 시작)를 빼고, 문맥 길이에 맞게 오래된 것부터 줄인다 */
 export function buildMessages(system, history, budget) {
   const msgs = history
-    .filter((m) => m.role !== 'assistant' || m.content || m.tool_calls)
-    .map((m) => Object.fromEntries(Object.entries(m).filter(([k]) => !k.startsWith('_'))));
+    .filter((m) => (m.role !== 'assistant' || m.content || m.tool_calls) && !m._blocked)
+    .map((m) => {
+      const out = Object.fromEntries(Object.entries(m).filter(([k]) => !k.startsWith('_')));
+      // UserPromptSubmit 훅이 붙인 참고 내용은 그 질문과 함께 보낸다
+      if (m._context) out.content = `${m.content}\n\n<hook-context>\n${m._context}\n</hook-context>`;
+      return out;
+    });
   let total = estimate(system) + msgs.reduce((n, m) => n + cost(m), 0);
   const replace = (i, content) => {
     total -= cost(msgs[i]);
@@ -85,10 +91,11 @@ function validJson(s) {
 /**
  * history 에 새 메시지를 덧붙이며 진행한다.
  * on(event): { type: 'delta', text, reasoning } | { type: 'message', message }
- *          | { type: 'tool-start', id, name, args } | { type: 'tool-end', message }
- * 돌려주는 값: { status: 'done' | 'stopped' | 'limit' | 'bad-tools', usage }
+ *          | { type: 'tool-start', id, name, label, args } | { type: 'tool-end', message }
+ * hook(event, payload, target) → runHooks 의 결과. PreToolUse, PostToolUse(Failure), Stop 을 여기서 부른다.
+ * 돌려주는 값: { status: 'done' | 'stopped' | 'limit' | 'bad-tools' | 'hook-stop', usage, reason? }
  */
-export async function runAgent({ client, caps = {}, history, root, contextTokens = 32_768, maxToolCalls = 20, signal, on = () => {}, external = null, approve = async () => 'deny' }) {
+export async function runAgent({ client, caps = {}, history, root, contextTokens = 32_768, maxToolCalls = 20, signal, on = () => {}, external = null, approve = async () => 'deny', hook = null }) {
   const toolsOk = caps.tools !== false;
   const extra = toolsOk && external?.defs.length ? external : null;
   const defs = toolsOk ? [...(root ? toolDefs : []), ...(extra?.defs || [])] : [];
@@ -98,9 +105,13 @@ export async function runAgent({ client, caps = {}, history, root, contextTokens
   const budget = Math.floor(contextTokens * 0.7) - (canTool ? estimate(JSON.stringify(defs)) + 200 : 0);
   const maxChars = Math.max(1500, Math.min(12_000, Math.floor(contextTokens * 0.25)));
   const usage = { input: 0, output: 0 };
+  const runHook = hook || (async () => NO_HOOK);
   let used = 0;
   let bad = 0;
   let status = 'done';
+  let halt = null; // 훅이 "continue": false 로 멈춘 이유
+  let stopActive = false;
+  let nudges = 0;
 
   const push = (m) => {
     history.push(m);
@@ -110,45 +121,91 @@ export async function runAgent({ client, caps = {}, history, root, contextTokens
     const message = push({ role: 'tool', tool_call_id: call.id, content, _name: call.name, _ok: ok, _summary: summary, ...more });
     on({ type: 'tool-end', message });
   };
+  const clip = (t) => (t.length > maxChars + 600 ? `${t.slice(0, maxChars)}\n[결과가 길어 뒷부분을 생략했습니다.]` : t);
 
-  /** 외부(MCP) 도구: 입력을 확인하고, 필요하면 승인을 받은 뒤 실행한다 */
-  async function runExternal(call, ext) {
-    const more = { _label: ext.label };
+  /** 도구 하나: 입력 확인 → PreToolUse 훅 → 승인 → 실행 → PostToolUse 훅 */
+  async function runOne(call) {
+    const ext = extra?.find(call.name);
+    // 훅에는 Claude Code 와 같은 이름을 넘긴다. MCP 도구는 mcp__서버__도구
+    const hookName = ext ? `mcp__${ext.server.cfg.name}__${ext.tool}` : call.name;
+    const more = ext ? { _label: ext.label } : {};
+    const parse = (json) => {
+      if (ext) {
+        const v = JSON.parse(json || '{}');
+        if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ToolError('입력값은 JSON 객체여야 합니다.');
+        return v;
+      }
+      if (!root || !toolDefs.some((d) => d.function.name === call.name)) {
+        throw new ToolError(`"${call.name}" 도구는 없습니다.${root ? '' : ' 열린 폴더가 없어 폴더 도구를 쓸 수 없습니다.'}`);
+      }
+      return parseCall(call.name, json);
+    };
     let args;
     try {
-      args = JSON.parse(call.arguments || '{}');
-      if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error();
-    } catch {
-      on({ type: 'tool-start', id: call.id, name: call.name, label: ext.label, args: {} });
-      toolResult(call, '오류: 입력값은 JSON 객체여야 합니다.', false, '잘못된 호출', more);
+      args = parse(call.arguments);
+    } catch (e) {
+      on({ type: 'tool-start', id: call.id, name: call.name, label: more._label, args: {} });
+      toolResult(call, `오류: ${e instanceof SyntaxError ? '입력값이 올바른 JSON이 아닙니다.' : e.message}`, false, '잘못된 호출', more);
       if (++bad >= MAX_BAD) status = 'bad-tools';
       return;
     }
     bad = 0;
     used++;
-    on({ type: 'tool-start', id: call.id, name: call.name, label: ext.label, args });
-    if (!ext.auto) {
-      const answer = await approve({ id: call.id, label: ext.label, server: ext.server.cfg.name, tool: ext.tool, args }, signal);
+    on({ type: 'tool-start', id: call.id, name: call.name, label: more._label, args });
+
+    const pre = await runHook('PreToolUse', { tool_name: hookName, tool_input: args, tool_use_id: call.id }, hookName);
+    if (pre.stop) halt = pre.stop;
+    if (pre.block || pre.stop) {
+      toolResult(call, `훅이 이 도구의 실행을 막았습니다: ${pre.block || pre.stop}`, false, '훅이 막음', more);
+      return;
+    }
+    if (pre.updatedInput) {
+      try {
+        args = parse(JSON.stringify(pre.updatedInput));
+      } catch (e) {
+        toolResult(call, `훅이 바꾼 입력값이 올바르지 않습니다: ${e.message}`, false, '실패', more);
+        return;
+      }
+    }
+    // 내장 도구는 읽기 전용이라 묻지 않는다. 훅이 ask 를 주면 묻고, allow 를 주면 묻지 않는다
+    const needAsk = pre.decision === 'ask' || (ext && !ext.auto && pre.decision !== 'allow');
+    if (needAsk) {
+      const answer = await approve({ id: call.id, label: more._label || call.name, server: ext ? ext.server.cfg.name : '픽셀', tool: ext ? ext.tool : call.name, args }, signal);
       more._approval = answer;
-      if (signal?.aborted || answer === 'stopped') {
-        toolResult(call, '사용자가 작업을 멈췄습니다.', false, '멈춤', more);
-        return;
-      }
-      if (answer !== 'once' && answer !== 'always') {
-        toolResult(call, '사용자가 이 도구의 실행을 거부했습니다. 같은 호출을 다시 하지 마세요.', false, '거부됨', more);
-        if (used >= maxToolCalls) status = 'limit';
-        return;
+      const stopped = signal?.aborted || answer === 'stopped';
+      if (stopped || (answer !== 'once' && answer !== 'always')) {
+        // PreToolUse 를 받은 쪽(PixelCrew 등)이 끝난 줄 알 수 있도록 짝을 맞춰 보낸다
+        const error = stopped ? '사용자가 작업을 멈췄습니다.' : '사용자가 이 도구의 실행을 거부했습니다. 같은 호출을 다시 하지 마세요.';
+        await runHook('PostToolUseFailure', { tool_name: hookName, tool_input: args, tool_use_id: call.id, error, is_interrupt: stopped }, hookName);
+        return toolResult(call, error, false, stopped ? '멈춤' : '거부됨', more);
       }
     }
+
+    let content;
+    let ok;
+    let summary;
+    let interrupted = false;
     try {
-      const res = await ext.server.call(ext.tool, args, signal);
-      const text = res.text.length > maxChars + 600 ? `${res.text.slice(0, maxChars)}\n[결과가 길어 뒷부분을 생략했습니다.]` : res.text;
-      toolResult(call, res.ok ? text : `오류: ${text}`, res.ok, res.ok ? '완료' : '도구 오류', more);
+      if (ext) {
+        const res = await ext.server.call(ext.tool, args, signal);
+        [content, ok, summary] = [clip(res.ok ? res.text : `오류: ${res.text}`), res.ok, res.ok ? '완료' : '도구 오류'];
+      } else {
+        const res = await runTool(call.name, args, { root, maxChars, signal });
+        [content, ok, summary] = [clip(res.text), true, res.summary];
+      }
     } catch (e) {
-      if (e.name === 'AbortError' || signal?.aborted) toolResult(call, '사용자가 작업을 멈췄습니다.', false, '멈춤', more);
-      else toolResult(call, `오류: ${e.message}`, false, '실패', more);
+      if (e.name === 'AbortError' || signal?.aborted) [content, ok, summary, interrupted] = ['사용자가 작업을 멈췄습니다.', false, '멈춤', true];
+      else if (ext || e instanceof ToolError || e instanceof DocumentError) [content, ok, summary] = [`오류: ${e.message}`, false, '실패'];
+      else throw e;
     }
-    if (used >= maxToolCalls) status = 'limit';
+    const post = ok
+      ? await runHook('PostToolUse', { tool_name: hookName, tool_input: args, tool_response: { content, is_error: false }, tool_use_id: call.id }, hookName)
+      : await runHook('PostToolUseFailure', { tool_name: hookName, tool_input: args, tool_use_id: call.id, error: content, is_interrupt: interrupted }, hookName);
+    if (post.stop) halt = post.stop;
+    // Claude Code 처럼 훅이 남긴 이유와 참고 내용을 모델이 읽도록 결과 뒤에 붙인다
+    const notes = [post.block, ...post.context].filter(Boolean);
+    if (notes.length) content += `\n\n[훅이 남긴 내용]\n${notes.join('\n')}`;
+    toolResult(call, content, ok, summary, more);
   }
 
   for (;;) {
@@ -190,47 +247,34 @@ export async function runAgent({ client, caps = {}, history, root, contextTokens
       message.tool_calls = calls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: validJson(c.arguments) } }));
     }
     on({ type: 'message', message: push(message) });
-    if (!calls.length) return { status, usage };
+
+    if (!calls.length) {
+      // Stop 훅이 막으면 그 이유를 받아 한 번 더 일한다. 끝없이 돌지 않도록 세 번까지만 한다
+      const stop = await runHook('Stop', { stop_hook_active: stopActive, pixel_usage: usage }, '');
+      if (stop.stop) return { status: 'hook-stop', usage, reason: stop.stop };
+      if (stop.block && nudges < 3 && !signal?.aborted) {
+        nudges++;
+        stopActive = true;
+        on({ type: 'message', message: push({ role: 'user', content: `[훅의 요청] ${stop.block}`, _hook: true }) });
+        continue;
+      }
+      return { status, usage };
+    }
 
     for (const call of calls) {
-      if (signal?.aborted) {
-        toolResult(call, '사용자가 작업을 멈췄습니다.', false, '멈춤');
+      if (signal?.aborted || halt) {
+        toolResult(call, halt ? `훅이 작업을 멈춰 실행하지 않았습니다: ${halt}` : '사용자가 작업을 멈췄습니다.', false, halt ? '실행 안 함' : '멈춤');
         continue;
       }
       if (status !== 'done') {
         toolResult(call, '호출 한도 때문에 실행하지 않았습니다.', false, '실행 안 함');
         continue;
       }
-      const ext = extra?.find(call.name);
-      if (ext) {
-        await runExternal(call, ext);
-        continue;
-      }
-      let args;
-      try {
-        if (!root) throw new ToolError(`"${call.name}" 도구는 없습니다. 열린 폴더가 없어 폴더 도구를 쓸 수 없습니다.`);
-        args = parseCall(call.name, call.arguments);
-      } catch (e) {
-        on({ type: 'tool-start', id: call.id, name: call.name, args: {} });
-        toolResult(call, `오류: ${e.message}`, false, '잘못된 호출');
-        if (++bad >= MAX_BAD) status = 'bad-tools';
-        continue;
-      }
-      bad = 0;
-      used++;
-      on({ type: 'tool-start', id: call.id, name: call.name, args });
-      try {
-        const res = await runTool(call.name, args, { root, maxChars, signal });
-        const text = res.text.length > maxChars + 600 ? `${res.text.slice(0, maxChars)}\n[결과가 길어 뒷부분을 생략했습니다.]` : res.text;
-        toolResult(call, text, true, res.summary);
-      } catch (e) {
-        if (e.name === 'AbortError') toolResult(call, '사용자가 작업을 멈췄습니다.', false, '멈춤');
-        else if (e instanceof ToolError || e instanceof DocumentError) toolResult(call, `오류: ${e.message}`, false, '실패');
-        else throw e;
-      }
-      if (used >= maxToolCalls) status = 'limit';
+      await runOne(call);
+      if (used >= maxToolCalls && status === 'done') status = 'limit';
     }
     if (signal?.aborted) return { status: 'stopped', usage };
+    if (halt) return { status: 'hook-stop', usage, reason: halt };
     // 한도에 닿으면 도구 없이 한 번 더 물어, 지금까지 확인한 내용으로 답하게 한다
     if (status !== 'done') {
       history.at(-1).content += '\n\n[더 이상 도구를 호출할 수 없습니다. 지금까지 확인한 내용만으로 답하고, 확인하지 못한 부분을 밝히세요.]';
