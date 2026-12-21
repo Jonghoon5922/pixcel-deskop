@@ -26,6 +26,9 @@ switch (mode) {
   case 'rewrite':
     out({ hookSpecificOutput: { hookEventName: ev.hook_event_name, updatedInput: { ...ev.tool_input, text: '훅이 바꾼 글' } } });
     break;
+  case 'rewrite-write':
+    out({ hookSpecificOutput: { hookEventName: ev.hook_event_name, updatedInput: { ...ev.tool_input, content: '훅이 바꾼 내용' } } });
+    break;
   case 'context':
     process.stdout.write('참고: 회사 규정 v3 기준으로 답할 것');
     break;

@@ -59,15 +59,21 @@ const LABEL = {
   find_files: (a) => `파일 찾기: ${a.name || ''}`,
   search_text: (a) => `내용 찾기: ${a.query || ''}${a.path ? ` (${a.path})` : ''}`,
   read_document: (a) => `읽기: ${a.path || ''}`,
+  write_file: (a) => `파일 쓰기: ${a.path || ''}`,
+  edit_file: (a) => `파일 고치기: ${a.path || ''}`,
+  run_command: (a) => `명령 실행: ${String(a.command || '').split('\n')[0].slice(0, 60)}`,
+  web_fetch: (a) => `웹 가져오기: ${a.url || ''}`,
 };
+// 무언가를 바꾸거나 밖으로 나가는 내장 도구. 입력값을 펼쳐 볼 수 있게 하고, 캐릭터는 망치질을 한다
+const ACTION = new Set(['write_file', 'edit_file', 'run_command', 'web_fetch']);
 const toolLabel = (name, args, label) => label || (Object.hasOwn(LABEL, name) ? LABEL[name](args || {}) : `알 수 없는 도구: ${name}`);
 
 function addTool(id, name, args, label) {
   const row = el('details', 'wait');
   const sum = el('summary');
   sum.append(el('span', 'what', toolLabel(name, args, label)), el('span', 'got', ''));
-  // 외부 도구는 무엇을 넘겼는지도 펼쳐 볼 수 있게 한다
-  if (label && args && Object.keys(args).length) row.dataset.args = JSON.stringify(args, null, 1);
+  // 외부 도구와 작업 도구는 무엇을 넘겼는지도 펼쳐 볼 수 있게 한다
+  if ((label || ACTION.has(name)) && args && Object.keys(args).length) row.dataset.args = JSON.stringify(args, null, 1);
   row.append(sum, el('pre'));
   toolRows.set(id, row);
   return append(row);
@@ -80,12 +86,31 @@ function endTool(m) {
 }
 
 /** 외부 도구를 실행해도 되는지 묻는다. 모델이 정한 입력값을 빠짐없이 보여 준다 */
+/** 내장 작업 도구는 무엇이 바뀌는지 알아보기 쉽게 보여 준다 */
+function approvalBody(a) {
+  const x = a.args || {};
+  if (!a.builtin) return [`${a.server} 서버의 ${a.tool}`, el('pre', '', JSON.stringify(x, null, 2))];
+  if (a.tool === 'write_file') return [`파일 만들기(있으면 덮어쓰기): ${x.path}`, el('pre', '', x.content || '(빈 파일)')];
+  if (a.tool === 'run_command') return ['열린 폴더에서 이 명령을 실행합니다', el('pre', 'cmd', x.command)];
+  if (a.tool === 'web_fetch') return ['이 주소에 접속해 내용을 가져옵니다', el('pre', '', x.url)];
+  if (a.tool === 'edit_file') {
+    const pre = el('pre', 'diff');
+    for (const [cls, mark, text] of [['del', '-', x.old_text], ['add', '+', x.new_text]]) {
+      for (const line of String(text ?? '').split('\n')) pre.append(el('span', cls, `${mark} ${line}\n`));
+    }
+    return [`파일 고치기${x.replace_all ? '(모든 곳)' : ''}: ${x.path}`, pre];
+  }
+  return [a.tool, el('pre', '', JSON.stringify(x, null, 2))];
+}
+
 function addApproval(a) {
   const box = el('div', 'approve');
   box.dataset.id = a.id;
-  box.append(el('b', '', '이 도구를 실행할까요?'), el('p', '', `${a.server} 서버의 ${a.tool}`), el('pre', '', JSON.stringify(a.args, null, 2)));
+  const [what, body] = approvalBody(a);
+  box.append(el('b', '', a.builtin ? '이 작업을 실행할까요?' : '이 도구를 실행할까요?'), el('p', '', what), body);
   const row = el('div', 'row');
-  for (const [answer, text, cls] of [['once', '이번만 허용', 'btn primary'], ['always', '항상 허용', 'btn'], ['deny', '거부', 'quiet danger']]) {
+  const answers = [['once', '이번만 허용', 'btn primary'], ['always', a.builtin ? '이 도구는 항상 허용' : '항상 허용', 'btn'], ['deny', '거부', 'quiet danger']].filter(([k]) => !(k === 'always' && a.noAlways));
+  for (const [answer, text, cls] of answers) {
     const b = el('button', cls, text);
     b.onclick = () => {
       for (const x of row.querySelectorAll('button')) x.disabled = true;
@@ -362,7 +387,7 @@ window.pixel.onAgent(async (e) => {
     live = null;
   } else if (e.type === 'tool-start') {
     addTool(e.id, e.name, e.args, e.label);
-    say(toolLabel(e.name, e.args, e.label), e.label ? 'hammer' : 'search');
+    say(toolLabel(e.name, e.args, e.label), e.label || ACTION.has(e.name) ? 'hammer' : 'search');
   } else if (e.type === 'approval') {
     addApproval(e);
     say('실행해도 되는지 기다리고 있습니다', 'bell');
@@ -690,7 +715,26 @@ $('hook-save').onclick = async () => {
   }
 };
 window.pixel.onHooks((h) => { if (mcpDlg.open) renderHooks(h, true); });
+function renderBuiltin(list) {
+  const box = $('builtin-list');
+  box.replaceChildren();
+  for (const t of list) {
+    const row = el('div', 'tool');
+    const info = el('div');
+    info.append(el('b', '', t.title), el('span', '', t.name));
+    const sel = el('select');
+    sel.setAttribute('aria-label', `${t.title} 사용 방식`);
+    for (const [v, text] of [['ask', '매번 확인'], ['auto', '자동 허용'], ['off', '사용 안 함']]) sel.append(Object.assign(el('option', '', text), { value: v }));
+    sel.value = t.mode;
+    sel.onchange = async () => renderBuiltin(await ask('builtinMode', { tool: t.name, mode: sel.value }));
+    row.append(info, sel);
+    box.append(row);
+  }
+}
+window.pixel.onBuiltin((list) => { if (mcpDlg.open) renderBuiltin(list); });
+
 $('tools').onclick = async () => {
+  renderBuiltin(await ask('builtinState'));
   renderMcp(await ask('mcpState'));
   hookResult('');
   renderHooks(await ask('hookState'));

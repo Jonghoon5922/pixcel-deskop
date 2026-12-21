@@ -7,7 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { fakeLlm } from './fake-llm.js';
 import { makeFixtures } from './fixtures.js';
 import { LlmClient, ThinkSplitter, normalizeBaseUrl, probe } from '../src/core/llm.js';
-import { runTool, parseCall, isSecret } from '../src/core/tools.js';
+import http from 'node:http';
+import { runTool, parseCall, isSecret, htmlToText, builtinDefs } from '../src/core/tools.js';
 import { runAgent, buildMessages } from '../src/core/agent.js';
 import { McpServer, parseConfig, resultText, toolset, commandLine } from '../src/core/mcp.js';
 import { parseHooks, runHooks } from '../src/core/hooks.js';
@@ -280,8 +281,8 @@ test('외부 도구는 승인을 받은 뒤에만 실행한다', async () => {
         assert.match(move.content, ok ? /moved a.txt -> b\// : /거부/);
         assert.equal(echo.content, 'echo: hi');
         assert.equal(echo._label, 'files · echo');
-        // 폴더가 없으면 폴더 도구는 넘기지 않는다
-        assert.deepEqual(llm.requests[0].body.tools.map((t) => t.function.name), ['files__echo', 'files__move_file', 'files__broken']);
+        // 폴더가 없으면 폴더 도구는 넘기지 않는다. 웹 도구만 남는다
+        assert.deepEqual(llm.requests[0].body.tools.map((t) => t.function.name), ['web_fetch', 'files__echo', 'files__move_file', 'files__broken']);
         assert.match(llm.requests[0].body.messages[0].content, /외부 도구/);
       });
     }
@@ -357,7 +358,7 @@ test('도구 훅이 막고, 입력을 바꾸고, 승인을 요구한다', async 
   const log = path.join(base, 'hook-b.jsonl');
   try {
     const config = hooksOf({
-      PreToolUse: [['mcp__files__echo', 'rewrite', log], ['mcp__files__move_file', 'allow'], ['search_text', 'block'], ['list_files', 'ask']],
+      PreToolUse: [['mcp__files__echo', 'rewrite', log], ['mcp__files__move_file', 'allow'], ['Grep', 'block', log], ['LS', 'ask']],
       PostToolUse: [['mcp__files__echo', 'post-note', log]],
     });
     const reply = (b, n) => (n === 1 ? { calls: [['files__echo', { text: '원래 글' }], ['files__move_file', { from: 'a', to: 'b' }], ['search_text', { query: 'x' }], ['list_files', {}]] } : { text: '끝' });
@@ -378,9 +379,12 @@ test('도구 훅이 막고, 입력을 바꾸고, 승인을 요구한다', async 
       assert.deepEqual(asked, ['list_files'], '훅이 ask 를 주면 내장 도구도 묻는다');
       assert.equal(list._summary, '거부됨');
       const events = await readLog(log);
-      assert.deepEqual(events.map((e) => [e.hook_event_name, e.tool_name]), [['PreToolUse', 'mcp__files__echo'], ['PostToolUse', 'mcp__files__echo']]);
-      assert.equal(events[1].tool_response.content, 'echo: 훅이 바꾼 글');
-      assert.equal(events[1].tool_response.is_error, false);
+      assert.deepEqual(events.map((e) => [e.hook_event_name, e.tool_name]), [['PreToolUse', 'mcp__files__echo'], ['PostToolUse', 'mcp__files__echo'], ['PreToolUse', 'Grep']]);
+      // 내장 도구는 Claude Code 이름과 입력 모양으로 넘긴다
+      assert.deepEqual(events.find((e) => e.tool_name === 'Grep').tool_input, { pattern: 'x' });
+      const post = events.find((e) => e.hook_event_name === 'PostToolUse');
+      assert.equal(post.tool_response.content, 'echo: 훅이 바꾼 글');
+      assert.equal(post.tool_response.is_error, false);
     });
   } finally {
     await s.stop();
@@ -411,4 +415,108 @@ test('UserPromptSubmit 훅의 참고 내용은 그 질문과 함께 보내고, �
     { role: 'user', content: '질문', _context: '참고 내용' },
   ], 10_000);
   assert.deepEqual(msgs.slice(1), [{ role: 'user', content: '질문\n\n<hook-context>\n참고 내용\n</hook-context>' }]);
+});
+
+// ---------- 작업 도구 ----------
+
+test('write_file 과 edit_file 은 폴더 안의 텍스트 파일만 만들고 고친다', async () => {
+  const run = (name, args) => runTool(name, parseCall(name, JSON.stringify(args)), { root });
+  const read = (p) => fs.readFile(path.join(root, p), 'utf8');
+  const w = await run('write_file', { path: '새 폴더/메모.md', content: '첫 줄\n둘째 줄\n' });
+  assert.equal(w.summary, '새 파일 · 2줄');
+  assert.equal(await read('새 폴더/메모.md'), '첫 줄\n둘째 줄\n');
+  assert.equal((await run('write_file', { path: '새 폴더/메모.md', content: '' })).summary, '덮어씀 · 0줄');
+  await assert.rejects(run('write_file', { path: '../work-other/x.txt', content: 'a' }), /폴더 안/);
+  await assert.rejects(run('write_file', { path: '.env', content: 'a' }), /인증 정보/);
+  await assert.rejects(run('write_file', { path: '보고서.docx', content: 'a' }), /이진 형식/);
+  await assert.rejects(run('write_file', { path: '규정', content: 'a' }), /폴더/);
+
+  await fs.writeFile(path.join(root, 'crlf.txt'), '\ufeffa = 1\r\nb = 2\r\nb = 2\r\n');
+  await assert.rejects(run('edit_file', { path: 'crlf.txt', old_text: 'b = 2', new_text: 'b = 3' }), /2곳/);
+  await assert.rejects(run('edit_file', { path: 'crlf.txt', old_text: 'c = 1', new_text: 'x' }), /찾지 못했습니다/);
+  await assert.rejects(run('edit_file', { path: '없는.txt', old_text: 'a', new_text: 'b' }), /write_file/);
+  assert.equal((await run('edit_file', { path: 'crlf.txt', old_text: 'a = 1\nb = 2', new_text: 'a = 9\nb = 2' })).summary, '1곳 고침');
+  assert.equal((await run('edit_file', { path: 'crlf.txt', old_text: 'b = 2', new_text: '', replace_all: 'true' })).summary, '2곳 고침');
+  assert.equal(await fs.readFile(path.join(root, 'crlf.txt'), 'utf8'), '\ufeffa = 9\r\n\r\n\r\n', 'BOM 과 윈도 줄바꿈을 지킨다');
+  await fs.writeFile(path.join(root, 'cp949.txt'), Buffer.from([0xc7, 0xd1, 0xb1, 0xdb]));
+  await assert.rejects(run('edit_file', { path: 'cp949.txt', old_text: 'a', new_text: 'b' }), /UTF-8/);
+});
+
+test('run_command 는 폴더에서 명령을 실행하고, 시간 제한과 멈춤에서 끊는다', async () => {
+  const win = process.platform === 'win32';
+  const ok = await runTool('run_command', { command: win ? 'Write-Output "한글 출력"; (Get-Location).Path' : 'echo 한글 출력; pwd' }, { root });
+  assert.match(ok.text, /^종료 코드: 0/);
+  assert.match(ok.text, /한글 출력/);
+  assert.ok(ok.text.includes(root), '열린 폴더에서 실행한다');
+  assert.ok(!ok.failed);
+  const bad = await runTool('run_command', { command: 'exit 3' }, { root });
+  assert.equal(bad.summary, '종료 코드 3');
+  assert.equal(bad.failed, true);
+  const slow = await runTool('run_command', { command: win ? 'Start-Sleep 20' : 'sleep 20', timeout: 2 }, { root });
+  assert.equal(slow.summary, '시간 초과');
+  const ctl = new AbortController();
+  setTimeout(() => ctl.abort(), 500);
+  const started = Date.now();
+  await assert.rejects(runTool('run_command', { command: win ? 'Start-Sleep 20' : 'sleep 20' }, { root, signal: ctl.signal }), { name: 'AbortError' });
+  assert.ok(Date.now() - started < 5000);
+});
+
+test('web_fetch 는 웹 페이지를 글로 바꾸고 글이 아닌 응답은 거부한다', async () => {
+  const pages = {
+    '/a': ['text/html', '<html><head><title>공지 &amp; 안내</title><script>alert(1)</script></head><body><nav>메뉴</nav><h1>제목</h1><p>본문 <b>굵게</b>&nbsp;끝</p><ul><li>하나</li><li>둘</li></ul><a href="/b">다음 글</a></body></html>'],
+    '/euc': ['text/html; charset=euc-kr', Buffer.from([0x3c, 0x70, 0x3e, 0xc7, 0xd1, 0xb1, 0xdb, 0x3c, 0x2f, 0x70, 0x3e])],
+    '/img': ['image/png', 'x'],
+  };
+  const srv = http.createServer((req, res) => {
+    const p = pages[req.url];
+    if (!p) return res.writeHead(404).end();
+    res.writeHead(200, { 'content-type': p[0] }).end(p[1]);
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const url = `http://127.0.0.1:${srv.address().port}`;
+  try {
+    const a = await runTool('web_fetch', { url: `${url}/a` }, {});
+    assert.match(a.text, /# 공지 & 안내/);
+    assert.match(a.text, /# 제목\n\n본문 굵게 끝/);
+    assert.match(a.text, /- 하나\n- 둘/);
+    assert.ok(a.text.includes(`[다음 글](${url}/b)`));
+    assert.doesNotMatch(a.text, /alert|메뉴/);
+    assert.match((await runTool('web_fetch', { url: `${url}/euc` }, {})).text, /한글/);
+    await assert.rejects(runTool('web_fetch', { url: `${url}/img` }, {}), /글이 아닌 응답\(image\/png\)/);
+    await assert.rejects(runTool('web_fetch', { url: `${url}/none` }, {}), /404/);
+    await assert.rejects(runTool('web_fetch', { url: 'file:///c:/windows/win.ini' }, {}), /http/);
+  } finally {
+    srv.close();
+  }
+  assert.equal(htmlToText('<p>a&#44;b&#x41;</p>').text, 'a,bA');
+});
+
+test('파일을 바꾸는 도구는 기본으로 승인을 받고, 훅에는 Claude Code 이름으로 넘긴다', async () => {
+  const log = path.join(base, 'hook-c.jsonl');
+  const config = hooksOf({ PreToolUse: [['Write', 'rewrite-write', log]], PostToolUse: [['Write|Edit', 'allow', log]] });
+  const reply = (b, n) => (n === 1 ? { calls: [['write_file', { path: 'out/a.txt', content: '모델이 쓴 내용' }], ['edit_file', { path: 'out/a.txt', old_text: '훅이', new_text: '사람이' }]] } : { text: '끝' });
+  for (const [answer, modes] of [['deny', {}], ['once', {}], [null, { write_file: 'auto', edit_file: 'auto' }]]) {
+    await fs.rm(path.join(root, 'out'), { recursive: true, force: true });
+    await withLlm(reply, async (llm, client) => {
+      const history = ask('써 줘');
+      const asked = [];
+      await runAgent({ client, caps: CAPS, history, root, modes, hook: hookRunner(config, root), approve: async (info) => { asked.push(info); return answer; } });
+      const [w, e] = history.filter((m) => m.role === 'tool');
+      if (answer === 'deny') {
+        assert.deepEqual(asked.map((a) => [a.server, a.tool, a.builtin]), [['픽셀', 'write_file', true], ['픽셀', 'edit_file', true]]);
+        assert.equal(asked[0].args.content, '훅이 바꾼 내용', '승인 창에는 훅이 바꾼 입력을 보여 준다');
+        assert.equal(w._summary, '거부됨');
+        await assert.rejects(fs.stat(path.join(root, 'out')));
+      } else {
+        assert.equal(asked.length, answer ? 2 : 0, '자동 허용으로 두면 묻지 않는다');
+        assert.equal(e._summary, '1곳 고침');
+        assert.equal(await fs.readFile(path.join(root, 'out/a.txt'), 'utf8'), '사람이 바꾼 내용');
+      }
+    });
+  }
+  const events = (await readLog(log)).filter((e) => e.hook_event_name === 'PostToolUse');
+  assert.deepEqual(events.slice(-2).map((e) => [e.tool_name, e.tool_input.file_path]), [['Write', path.join(root, 'out/a.txt')], ['Edit', path.join(root, 'out/a.txt')]]);
+  assert.equal(events.at(-1).tool_input.old_string, '훅이');
+  // 사용 안 함으로 둔 도구는 모델에 넘기지 않는다
+  assert.deepEqual(builtinDefs({ root, modes: { run_command: 'off' } }).map((d) => d.function.name), ['list_files', 'find_files', 'search_text', 'read_document', 'write_file', 'edit_file', 'web_fetch']);
 });

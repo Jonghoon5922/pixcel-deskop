@@ -1,7 +1,10 @@
-// 내장 도구. 모두 읽기 전용이고, 사용자가 지정한 폴더(root) 안에서만 동작한다.
+// 내장 도구. 파일 도구는 사용자가 지정한 폴더(root) 안에서만 동작한다.
+// 읽기 도구는 바로 실행하고, 파일을 바꾸거나 명령을 실행하거나 웹에 접속하는 도구는 기본으로 승인을 받는다(agent.js).
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { extract, DocumentError, OFFICE } from './documents.js';
+import { killTree } from './proc.js';
 
 export class ToolError extends Error {}
 
@@ -49,6 +52,201 @@ async function resolveIn(root, input) {
   }
   if (!inside(realRoot, real)) throw new ToolError('지정된 폴더 밖으로 연결된 경로에는 접근할 수 없습니다.');
   return { real, rel: slash(path.relative(realRoot, real)), realRoot };
+}
+
+/** 아직 없는 파일도 다룰 수 있게, 있는 데까지의 실제 경로로 폴더 안인지 확인한다 */
+async function resolveTarget(root, input) {
+  if (!String(input || '').trim()) throw new ToolError('path 에 파일의 상대 경로를 넣어 주세요.');
+  const { realRoot } = await resolveIn(root, '');
+  const abs = path.resolve(realRoot, String(input));
+  if (!inside(realRoot, abs) || abs === realRoot) throw new ToolError('지정된 폴더 안의 파일 경로만 쓸 수 있습니다.');
+  if (path.relative(realRoot, abs).includes(':')) throw new ToolError('경로에 콜론을 쓸 수 없습니다.');
+  const rest = [];
+  let probe = abs;
+  let real;
+  for (;;) {
+    try {
+      real = await fs.realpath(probe);
+      break;
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw new ToolError(`경로를 확인하지 못했습니다 (${e.code}).`);
+      rest.unshift(path.basename(probe));
+      probe = path.dirname(probe);
+    }
+  }
+  const target = path.join(real, ...rest);
+  if (!inside(realRoot, target)) throw new ToolError('지정된 폴더 밖으로 연결된 경로에는 쓸 수 없습니다.');
+  const rel = slash(path.relative(realRoot, target));
+  if (isSecret(rel)) throw new ToolError('인증 정보가 들어 있을 수 있는 파일이라 다루지 않습니다.');
+  return { real: target, rel, realRoot, exists: rest.length === 0 };
+}
+
+// 글자로 쓰면 깨지는 형식
+const BINARY = /\.(pdf|docx?|xlsx?|pptx?|hwpx?|zip|7z|rar|gz|exe|dll|png|jpe?g|gif|bmp|webp|ico|mp3|mp4|wav|avi|mov)$/i;
+const MAX_EDIT = 5 * 1048576;
+const lineCount = (t) => (t ? t.split('\n').length - (t.endsWith('\n') ? 1 : 0) : 0);
+
+/** 명령 실행. 윈도에서는 PowerShell, 그 밖에서는 sh 를 쓴다 */
+function shell(command) {
+  if (process.platform === 'win32') {
+    const utf8 = '[Console]::OutputEncoding=[Text.Encoding]::UTF8;$OutputEncoding=[Text.Encoding]::UTF8;';
+    return ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', utf8 + command]];
+  }
+  return ['/bin/sh', ['-c', command]];
+}
+const OUT_MAX = 256 * 1024;
+
+function runShell(command, { cwd, timeout, signal }) {
+  return new Promise((resolve, reject) => {
+    signal?.throwIfAborted();
+    const [file, args] = shell(command);
+    const started = Date.now();
+    let stdout = '';
+    let stderr = '';
+    let done = false;
+    let note = '';
+    const child = spawn(file, args, { cwd, env: { ...process.env, PIXEL_DESKTOP: '1' }, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const finish = (fn) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+      fn();
+    };
+    const onAbort = () => {
+      killTree(child);
+      finish(() => reject(Object.assign(new Error('멈춤'), { name: 'AbortError' })));
+    };
+    const timer = setTimeout(() => {
+      note = `${timeout}초 안에 끝나지 않아 중단했습니다.`;
+      killTree(child);
+    }, timeout * 1000);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stdout.on('data', (d) => { if (stdout.length < OUT_MAX) stdout += d; });
+    child.stderr.on('data', (d) => { if (stderr.length < OUT_MAX) stderr += d; });
+    child.on('error', (e) => finish(() => reject(new ToolError(`명령을 실행하지 못했습니다: ${e.message}`))));
+    child.on('close', (code) => finish(() => resolve({ code: note ? -1 : code ?? -1, stdout, stderr, note, ms: Date.now() - started })));
+  });
+}
+
+// ---------- 웹 ----------
+
+const ENTITY = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', middot: '·', hellip: '…', mdash: '-', ndash: '-', copy: '©', reg: '®', laquo: '«', raquo: '»', rsquo: "'", lsquo: "'", rdquo: '"', ldquo: '"' };
+const decode = (t) =>
+  t.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (m, e) => {
+    if (e[0] === '#') {
+      const n = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : Number(e.slice(1));
+      return n > 0 && n < 0x110000 ? String.fromCodePoint(n) : m;
+    }
+    return ENTITY[e.toLowerCase()] ?? m;
+  });
+
+/** HTML 을 읽기 좋은 글로 바꾼다. 제목, 목록, 링크 정도만 마크다운으로 남긴다 */
+export function htmlToText(html, base) {
+  const title = decode(html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1] || '').replace(/\s+/g, ' ').trim();
+  let t = html
+    .replace(/<!--[\s\S]*?-->/g, '')
+    .replace(/<(script|style|noscript|svg|template|iframe|head)\b[\s\S]*?<\/\1\s*>/gi, '')
+    .replace(/<(nav|footer)\b[\s\S]*?<\/\1\s*>/gi, '\n');
+  t = t.replace(/<a\b[^>]*?href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi, (m, href, inner) => {
+    const text = inner.replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+    if (!text) return '';
+    let url;
+    try {
+      url = new URL(decode(href), base);
+    } catch {
+      return text;
+    }
+    return /^https?:$/.test(url.protocol) && !href.startsWith('#') ? `[${text}](${url.href})` : text;
+  });
+  t = t
+    .replace(/<h([1-6])\b[^>]*>/gi, (m, n) => `\n\n${'#'.repeat(Number(n))} `)
+    .replace(/<li\b[^>]*>/gi, '\n- ')
+    .replace(/<(br|hr)\b[^>]*>/gi, '\n')
+    .replace(/<\/(p|div|section|article|h[1-6]|ul|ol|table|tr|blockquote|pre|header|main)\s*>/gi, '\n\n')
+    .replace(/<\/t[dh]\s*>/gi, ' | ')
+    .replace(/<[^>]+>/g, '');
+  t = decode(t)
+    .replace(/[ \t\f\v\u00a0]+/g, ' ')
+    .replace(/ *\n */g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return { title, text: t };
+}
+
+function charsetOf(type, head) {
+  const m = /charset=["']?([\w-]+)/i.exec(type) || /<meta[^>]+charset=["']?([\w-]+)/i.exec(head);
+  const name = m?.[1]?.toLowerCase();
+  try {
+    return name ? new TextDecoder(name).encoding : 'utf-8';
+  } catch {
+    return 'utf-8';
+  }
+}
+
+const WEB_MAX = 3 * 1048576;
+const TEXTUAL = /^(text\/|application\/(json|xml|xhtml\+xml|rss\+xml|atom\+xml|ld\+json|javascript))/i;
+
+async function fetchPage(url, { fetch: f = globalThis.fetch, signal }) {
+  let u;
+  try {
+    u = new URL(String(url || '').trim());
+  } catch {
+    throw new ToolError('url 이 올바른 주소가 아닙니다. https:// 로 시작하는 전체 주소를 넣으세요.');
+  }
+  if (!/^https?:$/.test(u.protocol)) throw new ToolError('http 나 https 주소만 가져올 수 있습니다.');
+  if (u.username || u.password) throw new ToolError('주소에 계정 정보를 넣을 수 없습니다.');
+  const timeout = AbortSignal.timeout(30_000);
+  let res;
+  try {
+    res = await f(u.href, {
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      headers: { 'user-agent': 'Mozilla/5.0 (compatible; PixelDesktop/0.1)', accept: 'text/html,application/xhtml+xml,text/plain,application/json;q=0.9,*/*;q=0.5' },
+    });
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    throw new ToolError(timeout.aborted ? '30초 안에 응답이 오지 않았습니다.' : `접속하지 못했습니다 (${e.cause?.code || e.message}).`);
+  }
+  if (!res.ok) throw new ToolError(`서버가 ${res.status} 상태로 답했습니다.`);
+  const type = res.headers.get('content-type') || '';
+  if (type && !TEXTUAL.test(type)) {
+    res.body?.cancel().catch(() => {});
+    throw new ToolError(`글이 아닌 응답(${type.split(';')[0]})이라 읽지 않습니다.`);
+  }
+  const chunks = [];
+  let n = 0;
+  let cut = false;
+  const reader = res.body.getReader();
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    n += value.length;
+    if (n >= WEB_MAX) {
+      cut = true;
+      reader.cancel().catch(() => {});
+      break;
+    }
+  }
+  const buf = Buffer.concat(chunks);
+  const raw = new TextDecoder(charsetOf(type, buf.subarray(0, 4096).toString('latin1'))).decode(buf);
+  const html = /html/i.test(type) || (!type && /^\s*<(!doctype|html)/i.test(raw));
+  const page = html ? htmlToText(raw, res.url || u.href) : { title: '', text: raw.trim() };
+  return { ...page, url: res.url || u.href, cut };
+}
+
+/** 길면 나누어 준다. read_document 와 같은 방식이다 */
+function slice(all, offset, maxChars, head) {
+  const from = Math.max(0, offset || 0);
+  if (from && from >= all.length) throw new ToolError(`내용의 끝을 넘었습니다. 전체 길이는 ${all.length}자입니다.`);
+  const end = Math.min(all.length, from + maxChars);
+  const ko = (x) => x.toLocaleString('ko');
+  return {
+    text: `${head} (전체 ${all.length}자 중 ${from}~${end}자)\n\n${all.slice(from, end)}` + (end < all.length ? `\n\n[이어서 읽으려면 offset=${end}]` : ''),
+    summary: from === 0 && end === all.length ? `${ko(all.length)}자` : `${ko(from)}~${ko(end)}자 / 전체 ${ko(all.length)}자`,
+  };
 }
 
 /** 하위 파일을 훑는다. 링크는 따라가지 않는다 */
@@ -207,22 +405,150 @@ const TOOLS = {
       if (/\.(doc|xls|ppt|pptx|hwp|hwpx)$/i.test(rel)) throw new ToolError('아직 지원하지 않는 형식입니다. PDF, docx, xlsx 로 저장한 파일이 필요합니다.');
       const segments = await extract(real);
       const all = segments.map((s) => (s.loc ? `[${s.loc}]\n${s.text}` : s.text)).join('\n\n');
-      const from = Math.max(0, offset);
-      if (from >= all.length) throw new ToolError(`문서의 끝을 넘었습니다. 전체 길이는 ${all.length}자입니다.`);
-      const end = Math.min(all.length, from + maxChars);
-      const whole = from === 0 && end === all.length;
-      const ko = (n) => n.toLocaleString('ko');
-      return {
-        text:
-          `파일: ${rel} (전체 ${all.length}자 중 ${from}~${end}자)\n\n${all.slice(from, end)}` +
-          (end < all.length ? `\n\n[이어서 읽으려면 offset=${end}]` : ''),
-        summary: whole ? `${ko(all.length)}자` : `${ko(from)}~${ko(end)}자 / 전체 ${ko(all.length)}자`,
-      };
+      if (offset > 0 && offset >= all.length) throw new ToolError(`문서의 끝을 넘었습니다. 전체 길이는 ${all.length}자입니다.`);
+      return slice(all, offset, maxChars, `파일: ${rel}`);
+    },
+  },
+
+  write_file: {
+    def: def('write_file', '파일을 새로 만들거나 내용 전체를 바꿔 쓴다. 없는 폴더는 만든다. 있는 파일의 일부만 고칠 때는 edit_file 을 쓴다. 사용자의 승인을 받은 뒤 실행된다.', {
+      path: str('파일의 상대 경로'),
+      content: str('파일에 쓸 내용 전체'),
+    }, ['path', 'content']),
+    async run({ path: p, content }, { root }) {
+      const { real, rel, exists } = await resolveTarget(root, p);
+      if (BINARY.test(rel)) throw new ToolError('문서나 그림 같은 이진 형식 파일은 글로 쓸 수 없습니다. .txt, .md, .csv 같은 텍스트 형식을 쓰세요.');
+      if (exists && (await fs.stat(real)).isDirectory()) throw new ToolError('같은 이름의 폴더가 있습니다.');
+      if (Buffer.byteLength(content) > MAX_EDIT) throw new ToolError('내용이 5MB를 넘어 쓰지 않았습니다.');
+      await fs.mkdir(path.dirname(real), { recursive: true });
+      await fs.writeFile(real, content, 'utf8');
+      const lines = lineCount(content);
+      return { text: `${rel} 파일을 ${exists ? '덮어썼습니다' : '만들었습니다'} (${lines}줄, ${size(Buffer.byteLength(content))}).`, summary: `${exists ? '덮어씀' : '새 파일'} · ${lines}줄` };
+    },
+  },
+
+  edit_file: {
+    def: def('edit_file', '텍스트 파일에서 old_text 를 찾아 new_text 로 바꾼다. old_text 는 파일에 있는 글을 공백과 줄바꿈까지 그대로 넣고, 한 곳만 가리키도록 앞뒤 줄을 충분히 넣는다. 사용자의 승인을 받은 뒤 실행된다.', {
+      path: str('파일의 상대 경로'),
+      old_text: str('바꿀 원래 글. 파일에 있는 그대로'),
+      new_text: str('새 글. 지우려면 빈 문자열'),
+      replace_all: { type: 'boolean', description: 'true 면 old_text 가 나오는 곳을 모두 바꾼다. 기본값 false' },
+    }, ['path', 'old_text', 'new_text']),
+    async run({ path: p, old_text: oldText, new_text: newText, replace_all: all = false }, { root }) {
+      const { real, rel, exists } = await resolveTarget(root, p);
+      if (!exists) throw new ToolError(`"${p}" 파일이 없습니다. 새 파일은 write_file 로 만드세요.`);
+      if (BINARY.test(rel)) throw new ToolError('문서나 그림 같은 이진 형식 파일은 고칠 수 없습니다.');
+      const st = await fs.stat(real);
+      if (st.isDirectory()) throw new ToolError('폴더는 고칠 수 없습니다.');
+      if (st.size > MAX_EDIT) throw new ToolError('5MB를 넘는 파일은 고치지 않습니다.');
+      if (oldText === newText) throw new ToolError('old_text 와 new_text 가 같습니다.');
+      const buf = await fs.readFile(real);
+      let text;
+      try {
+        if (buf.includes(0)) throw new Error();
+        text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
+      } catch {
+        throw new ToolError('UTF-8 텍스트 파일이 아니라 고치지 않습니다. 파일이 깨질 수 있습니다.');
+      }
+      if (buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) text = `\ufeff${text}`;
+      let [from, to] = [oldText, newText];
+      // 모델은 줄바꿈을 \n 으로 보내므로, 윈도 줄바꿈 파일이면 맞춰 준다
+      if (text.includes('\r\n') && !from.includes('\r\n')) [from, to] = [from.replace(/\n/g, '\r\n'), to.replace(/\n/g, '\r\n')];
+      const count = text.split(from).length - 1;
+      if (!count) throw new ToolError('old_text 를 파일에서 찾지 못했습니다. read_document 로 지금 내용을 다시 읽고, 공백과 줄바꿈까지 그대로 넣으세요.');
+      if (count > 1 && !all) throw new ToolError(`old_text 가 ${count}곳에 있습니다. 앞뒤 줄을 더 넣어 한 곳만 가리키게 하거나 replace_all 을 true 로 하세요.`);
+      const out = all ? text.split(from).join(to) : text.replace(from, () => to);
+      await fs.writeFile(real, out.startsWith('\ufeff') ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(out.slice(1))]) : out, 'utf8');
+      return { text: `${rel} 파일에서 ${count}곳을 고쳤습니다.`, summary: `${count}곳 고침` };
+    },
+  },
+
+  run_command: {
+    def: def('run_command', `열린 폴더에서 명령을 실행하고 출력과 종료 코드를 받는다. ${process.platform === 'win32' ? 'Windows PowerShell' : 'sh'} 명령을 쓴다. 파일을 읽거나 찾는 일에는 전용 도구를 먼저 쓴다. 사용자의 승인을 받은 뒤 실행된다.`, {
+      command: str('실행할 명령'),
+      timeout: { type: 'integer', description: '최대 실행 시간(초). 기본 120, 최대 600' },
+    }, ['command']),
+    async run({ command, timeout = 120 }, { root, signal, maxChars = 12_000 }) {
+      const { realRoot } = await resolveIn(root, '');
+      const secs = Math.min(Math.max(1, timeout), 600);
+      const r = await runShell(command, { cwd: realRoot, timeout: secs, signal });
+      const half = Math.floor(maxChars / 2);
+      const tail = (t) => (t.length > half ? `[앞부분 ${t.length - half}자 생략]\n${t.slice(-half)}` : t);
+      const parts = [`종료 코드: ${r.code}`];
+      if (r.note) parts.push(r.note);
+      if (r.stdout.trim()) parts.push(`[출력]\n${tail(r.stdout.trimEnd())}`);
+      if (r.stderr.trim()) parts.push(`[오류 출력]\n${tail(r.stderr.trimEnd())}`);
+      if (!r.stdout.trim() && !r.stderr.trim()) parts.push('출력이 없습니다.');
+      return { text: parts.join('\n\n'), summary: r.note ? '시간 초과' : `종료 코드 ${r.code}`, failed: r.code !== 0 };
+    },
+  },
+
+  web_fetch: {
+    web: true,
+    def: def('web_fetch', '웹 페이지를 가져와 글로 읽는다. 길면 나누어 주므로, 안내된 offset 으로 이어서 읽는다. 사용자의 승인을 받은 뒤 실행된다.', {
+      url: str('https:// 로 시작하는 전체 주소'),
+      offset: { type: 'integer', description: '읽기 시작할 글자 위치. 처음에는 생략한다' },
+    }, ['url']),
+    async run({ url, offset = 0 }, { fetch: f, signal, maxChars = 12_000 }) {
+      const page = await fetchPage(url, { fetch: f, signal });
+      const body = (page.title ? `# ${page.title}\n\n` : '') + (page.text || '(본문 글이 없습니다. 스크립트로 내용을 그리는 페이지일 수 있습니다.)');
+      const out = slice(body, offset, maxChars, `주소: ${page.url}`);
+      if (page.cut) out.text += '\n[페이지가 3MB를 넘어 앞부분만 받았습니다.]';
+      return out;
     },
   },
 };
 
-export const toolDefs = Object.values(TOOLS).map((t) => t.def);
+/** 사용자가 사용 방식을 고를 수 있는 도구와 기본값. 읽기 도구는 늘 바로 실행한다 */
+export const CHOICES = {
+  write_file: { title: '파일 만들기', mode: 'ask' },
+  edit_file: { title: '파일 고치기', mode: 'ask' },
+  run_command: { title: '명령 실행', mode: 'ask' },
+  web_fetch: { title: '웹 페이지 가져오기', mode: 'ask' },
+};
+export const modeOf = (name, modes = {}) => (Object.hasOwn(CHOICES, name) ? modes[name] || CHOICES[name].mode : 'auto');
+
+/** 지금 모델에 줄 내장 도구. 폴더가 없으면 웹 도구만 남는다 */
+export function builtinDefs({ root, modes = {} } = {}) {
+  return Object.values(TOOLS)
+    .filter((t) => (root || t.web) && modeOf(t.def.function.name, modes) !== 'off')
+    .map((t) => t.def);
+}
+
+// 훅에는 Claude Code 의 도구 이름과 입력 모양으로 넘긴다. 그래서 "Write|Edit" 같은 기존 훅 설정을 그대로 쓸 수 있다
+const HOOK = {
+  list_files: ['LS', (a, abs) => ({ path: abs(a.path || '.') }), (i, rel) => ({ path: rel(i.path) })],
+  find_files: ['Glob', (a) => ({ pattern: a.name }), (i) => ({ name: i.pattern })],
+  search_text: ['Grep', (a, abs) => ({ pattern: a.query, ...(a.path ? { path: abs(a.path) } : {}) }), (i, rel) => ({ query: i.pattern, path: rel(i.path) })],
+  read_document: ['Read', (a, abs) => ({ file_path: abs(a.path), ...(a.offset ? { offset: a.offset } : {}) }), (i, rel) => ({ path: rel(i.file_path), offset: i.offset })],
+  write_file: ['Write', (a, abs) => ({ file_path: abs(a.path), content: a.content }), (i, rel) => ({ path: rel(i.file_path), content: i.content })],
+  edit_file: [
+    'Edit',
+    (a, abs) => ({ file_path: abs(a.path), old_string: a.old_text, new_string: a.new_text, replace_all: Boolean(a.replace_all) }),
+    (i, rel) => ({ path: rel(i.file_path), old_text: i.old_string, new_text: i.new_string, replace_all: i.replace_all }),
+  ],
+  run_command: ['Bash', (a) => ({ command: a.command, ...(a.timeout ? { timeout: a.timeout * 1000 } : {}) }), (i) => ({ command: i.command, timeout: i.timeout === undefined ? undefined : Math.ceil(i.timeout / 1000) })],
+  web_fetch: ['WebFetch', (a) => ({ url: a.url, prompt: '' }), (i) => ({ url: i.url })],
+};
+
+/** 내장 도구 호출 → 훅에 넘길 { name, input } */
+export function toHook(name, args, root) {
+  const h = HOOK[name];
+  if (!h) return { name, input: args };
+  return { name: h[0], input: h[1](args, (p) => (root ? path.resolve(root, p || '.') : p)) };
+}
+
+/** 훅이 돌려준 updatedInput → 내장 도구 입력. 훅이 넣지 않은 값은 원래 입력을 쓴다 */
+export function fromHook(name, input, args, root) {
+  const h = HOOK[name];
+  if (!h) return { ...args, ...input };
+  const rel = (p) => (p === undefined || p === null ? undefined : root && path.isAbsolute(p) ? path.relative(root, p) || '.' : p);
+  const mapped = Object.fromEntries(Object.entries(h[2](input, rel)).filter(([, v]) => v !== undefined));
+  return { ...args, ...mapped };
+}
+
+// 빈 문자열이 뜻이 있는 값(빈 파일, 글 지우기)
+const EMPTY_OK = new Set(['content', 'new_text']);
 
 /** 모델이 보낸 입력을 확인한다. 작은 모델이 자주 틀리므로 무엇을 고칠지 알려 준다 */
 export function parseCall(name, json) {
@@ -239,11 +565,18 @@ export function parseCall(name, json) {
   const out = {};
   for (const [k, spec] of Object.entries(properties)) {
     let v = args[k];
+    if (v === '' && EMPTY_OK.has(k)) {
+      out[k] = v;
+      continue;
+    }
     if (v === undefined || v === null || v === '') {
       if (required.includes(k)) throw new ToolError(`필수 입력값 "${k}"이(가) 없습니다.`);
       continue;
     }
-    if (spec.type === 'integer') {
+    if (spec.type === 'boolean') {
+      if (v === 'true' || v === 'false') v = v === 'true';
+      if (typeof v !== 'boolean') throw new ToolError(`"${k}"은(는) true 나 false 여야 합니다.`);
+    } else if (spec.type === 'integer') {
       v = Number(v);
       if (!Number.isInteger(v)) throw new ToolError(`"${k}"은(는) 정수여야 합니다.`);
     } else if (typeof v !== 'string') throw new ToolError(`"${k}"은(는) 문자열이어야 합니다.`);
@@ -257,6 +590,6 @@ export async function runTool(name, args, ctx) {
     return await TOOLS[name].run(args, ctx);
   } catch (e) {
     if (e instanceof ToolError || e instanceof DocumentError || e.name === 'AbortError') throw e;
-    throw new ToolError(`파일을 처리하지 못했습니다 (${e.code || e.message}).`);
+    throw new ToolError(`${TOOLS[name].web ? '페이지를' : '파일을'} 처리하지 못했습니다 (${e.code || e.message}).`);
   }
 }

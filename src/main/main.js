@@ -9,6 +9,7 @@ import { LlmClient, isLoopback, normalizeBaseUrl, probe } from '../core/llm.js';
 import { runAgent } from '../core/agent.js';
 import { McpServer, McpError, commandLine, parseConfig, toolset } from '../core/mcp.js';
 import { EVENTS, HookConfigError, parseHooks, runHooks } from '../core/hooks.js';
+import { CHOICES, modeOf } from '../core/tools.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PAGE = path.join(HERE, '../ui/index.html');
@@ -113,6 +114,7 @@ function mcpState() {
 }
 
 function askApproval(chat, info, signal) {
+  info = { ...info, noAlways: Boolean(info.builtin && NO_ALWAYS.has(info.tool)) };
   return new Promise((resolve) => {
     const done = (answer) => {
       if (!approvals.has(info.id)) return;
@@ -128,6 +130,12 @@ function askApproval(chat, info, signal) {
     send('agent', { chat: chat.id, type: 'approval', ...info });
   });
 }
+
+// ---------- 내장 도구 ----------
+
+// 명령 실행은 매번 내용이 달라 "항상 허용"을 승인 창에서 주지 않는다. 설정에서 직접 바꿀 수는 있다
+const NO_ALWAYS = new Set(['run_command']);
+const builtinState = () => Object.entries(CHOICES).map(([name, c]) => ({ name, title: c.title, mode: modeOf(name, store.settings.builtin) }));
 
 // ---------- 훅 ----------
 
@@ -246,6 +254,8 @@ async function runChat(chat, profile, isNew) {
         return askApproval(chat, info, signal);
       },
       hook,
+      modes: store.settings.builtin,
+      fetch: chromiumFetch,
     });
     chat.usage = { input: (chat.usage?.input || 0) + r.usage.input, output: (chat.usage?.output || 0) + r.usage.output };
     end = { type: 'end', status: r.status, usage: chat.usage, reason: r.reason };
@@ -368,7 +378,12 @@ function registerIpc() {
   handle('approve', ({ id, answer }) => {
     const a = approvals.get(id);
     if (!a || !['once', 'always', 'deny'].includes(answer)) return;
-    if (answer === 'always') {
+    if (answer === 'always' && a.info.builtin) {
+      if (NO_ALWAYS.has(a.info.tool)) return;
+      store.settings.builtin = { ...store.settings.builtin, [a.info.tool]: 'auto' };
+      store.saveSettings();
+      send('builtin', builtinState());
+    } else if (answer === 'always') {
       const c = mcpConfigs().find((x) => x.name === a.info.server);
       if (c) {
         c.tools = { ...c.tools, [a.info.tool]: 'auto' };
@@ -380,6 +395,16 @@ function registerIpc() {
   });
 
   handle('mcp-state', () => mcpState());
+
+  handle('builtin-state', () => builtinState());
+
+  handle('builtin-mode', ({ tool, mode }) => {
+    if (Object.hasOwn(CHOICES, tool) && ['off', 'ask', 'auto'].includes(mode)) {
+      store.settings.builtin = { ...store.settings.builtin, [tool]: mode };
+      store.saveSettings();
+    }
+    return builtinState();
+  });
 
   handle('hook-state', () => hookState());
 

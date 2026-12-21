@@ -1,12 +1,14 @@
 // 훅: 정해진 때에 사용자가 등록한 명령을 실행한다. 형식은 Claude Code 훅과 같다.
 // 그래서 Claude Code 용으로 만든 훅 스크립트(예: PixelCrew 의 emit.js)를 그대로 쓸 수 있다.
 //
-// 설정: { "hooks": { "PreToolUse": [ { "matcher": "write_file|mcp__.*", "hooks": [ { "type": "command", "command": "...", "timeout": 60 } ] } ] } }
+// 내장 도구는 Claude Code 이름(Read, Write, Edit, Bash, WebFetch 등)으로 넘긴다(tools.js 의 toHook).
+// 설정: { "hooks": { "PreToolUse": [ { "matcher": "Write|Edit|mcp__.*", "hooks": [ { "type": "command", "command": "...", "timeout": 60 } ] } ] } }
 // 명령은 표준 입력으로 이벤트 JSON 을 받는다.
 //   종료 코드 0: 성공. 표준 출력이 JSON 이면 결정을 읽고, 아니면 일부 이벤트에서 모델에 줄 참고 내용으로 쓴다.
 //   종료 코드 2: 막는다. 표준 오류가 이유가 된다.
 //   그 밖: 막지 않는 오류. 기록만 한다.
-import { spawn, execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
+import { killTree } from './proc.js';
 
 export const EVENTS = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'Notification', 'Stop', 'SessionEnd'];
 const OUT_MAX = 64 * 1024;
@@ -52,12 +54,6 @@ function matches(matcher, target) {
   } catch {
     return false;
   }
-}
-
-/** 셸을 거쳐 실행했으므로 셸만 끝내면 그 안의 프로그램이 남는다. 윈도에서는 프로세스 트리를 통째로 끝낸다 */
-function killTree(child) {
-  if (process.platform === 'win32' && child.pid) execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {});
-  else child.kill('SIGKILL');
 }
 
 /** 명령 하나를 실행한다. 셸을 거치므로 Claude Code 훅의 명령 문자열을 그대로 쓸 수 있다 */

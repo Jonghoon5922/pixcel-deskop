@@ -109,6 +109,9 @@ details pre { margin: 4px 0 10px 14px; padding: 10px 12px; max-height: 260px; ov
 .approve p { margin: 2px 0 8px; color: var(--soft); overflow-wrap: anywhere; }
 .approve pre { margin: 0 0 10px; padding: 8px 10px; max-height: 220px; overflow: auto; background: var(--paper); font: 12px/1.6 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .approve .row { flex-wrap: wrap; }
+.approve pre.diff .del { color: #a4282c; background: #fbe9e9; }
+.approve pre.diff .add { color: #1d6b38; background: #e6f4ea; }
+.approve pre.cmd { font-weight: 600; }
 
 /* 첫 화면 */
 .hello { padding-top: 10vh; }
@@ -147,6 +150,7 @@ textarea#mcp-text { width: 100%; resize: vertical; padding: 8px 10px; background
 .tool { display: flex; align-items: center; gap: 10px; padding: 5px 0 5px 14px; border-top: 1px solid var(--line); }
 .tool > div { flex: 1; min-width: 0; }
 .tool b { display: block; font: 600 12px/1.5 var(--mono); color: var(--ink); overflow-wrap: anywhere; }
+#builtin-list .tool b { font-family: inherit; font-size: 13px; }
 .tool span { display: block; font-size: 12px; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 textarea#hook-text { width: 100%; resize: vertical; padding: 8px 10px; background: var(--desk); border: 1px solid var(--line); border-radius: 2px; font: 12px/1.6 var(--mono); }
 #hook-file { font: 12px var(--mono); overflow-wrap: anywhere; }

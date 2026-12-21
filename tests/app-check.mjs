@@ -31,6 +31,7 @@ const ANSWER = `국내 출장의 숙박비는 **1박 12만 원**까지 지급됩
 - 해외 출장은 \`travel-policy.pdf\` 2쪽에 1박 120달러로 적혀 있습니다.
 
 <img src="http://127.0.0.1:1/leak.png"><script>window.hacked = 1</script>`;
+const llmPort = () => new URL(llm.url).port;
 const llm = await fakeLlm((b) => {
   const last = b.messages.at(-1);
   if (b.tools?.[0].function.name === 'get_office_code') return { calls: [['get_office_code', { office: '서울' }]] };
@@ -40,6 +41,18 @@ const llm = await fakeLlm((b) => {
     const done = b.messages.filter((m) => m.role === 'tool').length;
     if (done < 2) return { calls: [['fake__move_file', { from: `보고서${done + 1}.docx`, to: '보관/' }]] };
     return { text: '옮겼습니다.' };
+  }
+  if (asked.includes('모델 목록')) {
+    return last.role === 'tool' ? { text: `목록: ${last.content.includes('qwen-test') ? 'qwen-test' : '없음'}` } : { calls: [['web_fetch', { url: `http://127.0.0.1:${llmPort()}/v1/models` }]] };
+  }
+  if (asked.includes('메모')) {
+    const done = b.messages.slice(b.messages.findLastIndex((m) => m.role === 'user')).filter((m) => m.role === 'tool').length;
+    const steps = [
+      ['write_file', { path: '메모/회의.txt', content: '회의 9시\n장소 3층\n' }],
+      ['edit_file', { path: '메모/회의.txt', old_text: '회의 9시', new_text: '회의 10시' }],
+      ['run_command', { command: process.platform === 'win32' ? 'Get-Content -Encoding UTF8 메모/회의.txt' : 'cat 메모/회의.txt' }],
+    ];
+    return done < steps.length ? { calls: [steps[done]] } : { text: '회의 메모를 만들고 시간을 고쳤습니다.' };
   }
   if (last.content?.includes('길게')) return { text: '아주 긴 답변입니다. '.repeat(200) };
   if (last.content?.includes('고장')) return { status: 500, error: 'CUDA out of memory' };
@@ -236,6 +249,47 @@ try {
   assert.ok(await js(`document.querySelectorAll('.hook-run').length >= 9`), '훅 실행 기록');
   assert.match(await js(`document.getElementById('hook-log').innerText`), /막음/);
   await shot('12-훅기록');
+  await click('#mcp-close');
+
+  // 파일을 만들고 고치고 명령을 실행하는 도구는 승인을 받고, 훅에는 Claude Code 이름으로 나간다
+  await js(`[...document.querySelectorAll('.chat .open')].find((b) => b.textContent.includes('국내')).click()`);
+  await until(`document.querySelectorAll('.user').length === 3`, '폴더를 쓴 대화 열기');
+  await click('#new-chat');
+  await until(`!document.getElementById('folder-off').hidden`, '폴더 다시 쓰기');
+  await type('input', '회의 메모 파일을 만들어 줘');
+  await click('#submit');
+  await until(`document.querySelector('.approve')`, '파일 쓰기 승인 요청');
+  assert.match(await js(`document.querySelector('.approve').innerText`), /이 작업을 실행할까요\?[\s\S]*파일 만들기[\s\S]*메모\/회의\.txt[\s\S]*장소 3층/);
+  await click('.approve .btn.primary');
+  await until(`document.querySelector('.approve pre.diff')`, '파일 고치기 승인 요청');
+  assert.equal(await js(`document.querySelector('.approve pre.diff').innerText`), '- 회의 9시\n+ 회의 10시\n');
+  await shot('13-수정승인');
+  await click('.approve .btn.primary');
+  await until(`document.querySelector('.approve pre.cmd')`, '명령 실행 승인 요청');
+  assert.deepEqual(await js(`[...document.querySelectorAll('.approve button')].map((b) => b.textContent)`), ['이번만 허용', '거부'], '명령 실행은 항상 허용을 주지 않는다');
+  await click('.approve .btn.primary');
+  await until(`document.getElementById('status').textContent === '다 했습니다'`, '작업 도구 답변 끝');
+  assert.equal(await fs.readFile(path.join(work, '메모', '회의.txt'), 'utf8'), '회의 10시\n장소 3층\n');
+  const cmdOut = await js(`[...document.querySelectorAll('#log details pre')].at(-1).textContent`);
+  assert.match(cmdOut, /종료 코드: 0[\s\S]*회의 10시/);
+  const toolEvents = (await fs.readFile(hookLog, 'utf8')).trim().split('\n').map((l) => JSON.parse(l)).filter((e) => e.hook_event_name === 'PostToolUse').slice(-3);
+  assert.deepEqual(toolEvents.map((e) => e.tool_name), ['Write', 'Edit', 'Bash']);
+  assert.equal(toolEvents[0].tool_input.file_path, path.join(work, '메모', '회의.txt'));
+  await shot('14-작업도구');
+  await type('input', '모델 목록을 웹에서 가져와 줘');
+  await click('#submit');
+  await until(`document.querySelector('.approve')`, '웹 가져오기 승인 요청');
+  assert.match(await js(`document.querySelector('.approve').innerText`), /이 주소에 접속해[\s\S]*\/v1\/models/);
+  await click('.approve .btn.primary');
+  await until(`document.getElementById('status').textContent === '다 했습니다'`, '웹 가져오기 끝');
+  assert.match(await js(`document.getElementById('log').innerText`), /목록: qwen-test/);
+
+  await click('#tools');
+  await until(`document.querySelectorAll('#builtin-list select').length === 4`, '내장 도구 설정');
+  await js(`{ const s = document.querySelector('#builtin-list select'); s.value = 'auto'; s.dispatchEvent(new Event('change')); }`);
+  await sleep(300);
+  assert.match(await fs.readFile(path.join(data, 'settings.json'), 'utf8'), /"write_file": "auto"/);
+  await shot('15-내장도구');
   await click('#mcp-close');
 
   await cdp('Emulation.setDeviceMetricsOverride', { width: 720, height: 520, deviceScaleFactor: 1, mobile: false });

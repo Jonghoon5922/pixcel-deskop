@@ -1,6 +1,6 @@
 # 픽셀 데스크탑 (Pixel Desktop)
 
-LLM을 골라 쓰는 개인용 데스크톱 에이전트다. 이미 실행 중인 모델(vLLM, Ollama 등)이나 업체 API를 등록하면, 사용자가 연 폴더의 문서를 찾아 읽고 답한다. 설계는 [SPEC.md](SPEC.md)에 있다.
+LLM을 골라 쓰는 개인용 데스크톱 에이전트다. 이미 실행 중인 모델(vLLM, Ollama 등)이나 업체 API를 등록하면, 사용자가 연 폴더의 문서를 찾아 읽고, 승인을 받아 파일을 만들거나 고치고 명령을 실행한다. 설계는 [SPEC.md](SPEC.md)에 있다.
 
 ```bash
 npm install
@@ -19,9 +19,23 @@ vllm serve <모델> --enable-auto-tool-choice --tool-call-parser <파서>
 
 앱의 왼쪽 아래를 눌러 주소와 모델명을 넣고 연결 시험을 하면 도구 호출이 되는지 알려 준다.
 
+## 내장 도구
+
+| 도구 | 하는 일 | 기본 |
+|---|---|---|
+| `list_files`, `find_files`, `search_text`, `read_document` | 연 폴더의 파일을 보고, 찾고, 읽는다 | 바로 실행 |
+| `write_file` | 파일을 만들거나 전체를 바꿔 쓴다. 없는 폴더는 만든다 | 매번 확인 |
+| `edit_file` | 파일의 글 일부를 바꾼다. 승인 창에 바뀌는 줄을 보여 준다 | 매번 확인 |
+| `run_command` | 연 폴더에서 명령을 실행한다(Windows는 PowerShell) | 매번 확인 |
+| `web_fetch` | 웹 페이지를 가져와 글로 바꾼다. 폴더를 열지 않아도 쓴다 | 매번 확인 |
+
+- **도구와 훅** 창에서 작업 도구마다 **매번 확인**, **자동 허용**, **사용 안 함**을 고른다. 명령 실행은 승인 창에서 "항상 허용"을 주지 않는다.
+- 파일 도구는 연 폴더 밖이나 인증 정보로 보이는 파일(`.env`, `.pem` 등)을 다루지 않는다. 명령 실행은 폴더 제한을 받지 않으므로 승인할 때 명령을 꼭 읽는다.
+- `edit_file`은 UTF-8 텍스트만 고치고, BOM과 윈도 줄바꿈을 그대로 둔다. docx, xlsx, pdf 같은 이진 파일은 쓰거나 고치지 않는다.
+
 ## MCP 도구 추가
 
-왼쪽 아래의 **도구 (MCP)**를 누르고, MCP 서버 안내문에 있는 설정을 그대로 붙여 넣는다. `{"mcpServers": {...}}` 전체, `"이름": {...}` 한 줄, `{"command": ...}` 모두 받는다.
+왼쪽 아래의 **도구와 훅**을 누르고, MCP 서버 안내문에 있는 설정을 그대로 붙여 넣는다. `{"mcpServers": {...}}` 전체, `"이름": {...}` 한 줄, `{"command": ...}` 모두 받는다.
 
 ```json
 { "mcpServers": { "tokenbill": { "command": "npx", "args": ["-y", "tokenbill-mcp@latest"] } } }
@@ -37,7 +51,7 @@ vllm serve <모델> --enable-auto-tool-choice --tool-call-parser <파서>
 **도구와 훅** 창의 훅 칸에 쓰거나, `%APPDATA%\PixelDesktop\hooks.json`을 직접 고친다. 파일이 바뀌면 다음 동작부터 바로 반영된다. 형식은 Claude Code 훅과 같다.
 
 ```json
-{ "hooks": { "PreToolUse": [ { "matcher": "mcp__.*", "hooks": [ { "type": "command", "command": "node C:/project/PixelCrew/emit.js --agent pixel-desktop", "timeout": 10 } ] } ] } }
+{ "hooks": { "PreToolUse": [ { "matcher": "Write|Edit|Bash|mcp__.*", "hooks": [ { "type": "command", "command": "node C:/project/PixelCrew/emit.js --agent pixel-desktop", "timeout": 10 } ] } ] } }
 ```
 
 | 이벤트 | 언제 | 넘기는 값(공통 값 외) |
@@ -52,7 +66,20 @@ vllm serve <모델> --enable-auto-tool-choice --tool-call-parser <파서>
 | `SessionEnd` | 대화를 지우거나 앱을 끌 때 | `reason` (`clear`, `prompt_input_exit`) |
 
 - 공통 값: `hook_event_name`, `session_id`(대화 ID), `transcript_path`(대화 JSON 파일), `cwd`(연 폴더, 없으면 홈 폴더), `permission_mode`, `app: "pixel-desktop"`, `model`
+- 내장 도구는 Claude Code의 이름과 입력 모양으로 넘긴다. 그래서 Claude Code용 훅 설정을 그대로 쓸 수 있다. `updatedInput`도 같은 모양으로 받는다.
+
+  | 내장 도구 | `tool_name` | `tool_input` |
+  |---|---|---|
+  | `list_files` | `LS` | `path`(절대 경로) |
+  | `find_files` | `Glob` | `pattern` |
+  | `search_text` | `Grep` | `pattern`, `path` |
+  | `read_document` | `Read` | `file_path`, `offset` |
+  | `write_file` | `Write` | `file_path`, `content` |
+  | `edit_file` | `Edit` | `file_path`, `old_string`, `new_string`, `replace_all` |
+  | `run_command` | `Bash` | `command`, `timeout`(밀리초) |
+  | `web_fetch` | `WebFetch` | `url` |
 - MCP 도구의 `tool_name`은 Claude Code처럼 `mcp__서버__도구`다. `matcher`는 정규식이며 전체 일치로 본다.
+- `run_command`가 0이 아닌 종료 코드로 끝나면 `PostToolUseFailure`로 보낸다.
 - 종료 코드 2는 막는다(표준 오류가 이유). JSON 출력의 `decision: "block"`, `continue: false`, `hookSpecificOutput.permissionDecision`(`allow`·`deny`·`ask`), `updatedInput`, `additionalContext`를 읽는다.
 - `transcript_path`는 Claude Code의 기록 형식(JSONL)이 아니라 픽셀 데스크탑의 대화 JSON이다. PixelCrew 어댑터는 이 차이를 따로 다뤄야 한다.
 
