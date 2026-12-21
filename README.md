@@ -29,6 +29,7 @@ vllm serve <모델> --enable-auto-tool-choice --tool-call-parser <파서>
 | `run_command` | 연 폴더에서 명령을 실행한다(Windows는 PowerShell) | 매번 확인 |
 | `web_fetch` | 웹 페이지를 가져와 글로 바꾼다. 폴더를 열지 않아도 쓴다 | 매번 확인 |
 | `save_memory`, `delete_memory` | 다음 대화에서도 쓸 기억을 남기거나 지운다 | 바로 실행 |
+| `use_skill` | 스킬의 본문이나 스킬 폴더의 파일을 읽는다. 스킬이 있을 때만 넘긴다 | 바로 실행 |
 
 - **도구와 훅** 창에서 작업 도구마다 **매번 확인**, **자동 허용**, **사용 안 함**을 고른다. 명령 실행은 승인 창에서 "항상 허용"을 주지 않는다.
 - 파일 도구는 연 폴더 밖이나 인증 정보로 보이는 파일(`.env`, `.pem` 등)을 다루지 않는다. 명령 실행은 폴더 제한을 받지 않으므로 승인할 때 명령을 꼭 읽는다.
@@ -44,6 +45,25 @@ vllm serve <모델> --enable-auto-tool-choice --tool-call-parser <파서>
 - 답변마다 맨 위에 적용한 지침 파일과 기억의 수를 보여 준다. 받은 폴더에 들어 있던 지침 파일이 모르는 사이에 적용되지 않게 하기 위해서다.
 - 문맥 길이에 맞춰 넣는 양을 줄인다. 지침은 문맥의 약 15%, 기억은 약 8%까지 넣고, 넘치면 먼 위 폴더의 지침과 오래된 기억부터 뺀다.
 - 기억을 끄려면 **도구와 훅**에서 "기억 남기기·지우기"를 **사용 안 함**으로 바꾼다. 그러면 기억을 대화에 넣지도 않는다.
+
+## 스킬
+
+형식은 Agent Skills(Claude Code의 스킬)와 같다. 스킬 하나는 `SKILL.md`가 든 폴더다.
+
+```markdown
+---
+name: trip-report
+description: 출장 보고서를 회사 양식으로 정리한다. 출장 내역을 보고서로 만들 때 쓴다.
+---
+보고서 대상: $ARGUMENTS
+양식은 ${CLAUDE_SKILL_DIR}/form.md 를 따른다.
+```
+
+- 읽는 곳(앞의 것이 우선): 앱의 스킬 폴더(`%APPDATA%\PixelDesktop\skills`), 열린 폴더의 `.claude/skills`와 `.agents/skills`, 그리고 켰을 때만 Claude Code 개인 스킬(`~/.claude/skills`).
+- 모델에는 이름과 설명만 보낸다. 모델이 `use_skill`로 본문을 불러 쓰고, 스킬 폴더의 다른 파일도 같은 도구로 읽는다. 스크립트는 `run_command`로 실행하므로 승인을 받는다.
+- 입력 칸에 `/`를 치면 스킬 목록이 나온다. `/이름 할 일`로 보내면 본문을 그 질문에 붙이고, `$ARGUMENTS`를 할 일로 바꾼다.
+- 머리말의 `disable-model-invocation: true`는 사람만 부르게 하고, `user-invocable: false`는 `/` 목록에서 뺀다. `allowed-tools`는 읽지 않는다. 스킬이 있어도 승인 규칙은 그대로다.
+- **도구와 훅** 창에서 스킬마다 끄고 켠다. 훅에는 `Skill`(입력 `skill`, `file`)로 나간다.
 
 ## MCP 도구 추가
 
@@ -90,6 +110,7 @@ vllm serve <모델> --enable-auto-tool-choice --tool-call-parser <파서>
   | `edit_file` | `Edit` | `file_path`, `old_string`, `new_string`, `replace_all` |
   | `run_command` | `Bash` | `command`, `timeout`(밀리초) |
   | `web_fetch` | `WebFetch` | `url` |
+  | `use_skill` | `Skill` | `skill`, `file` |
 - MCP 도구의 `tool_name`은 Claude Code처럼 `mcp__서버__도구`다. `matcher`는 정규식이며 전체 일치로 본다.
 - `run_command`가 0이 아닌 종료 코드로 끝나면 `PostToolUseFailure`로 보낸다.
 - 종료 코드 2는 막는다(표준 오류가 이유). JSON 출력의 `decision: "block"`, `continue: false`, `hookSpecificOutput.permissionDecision`(`allow`·`deny`·`ask`), `updatedInput`, `additionalContext`를 읽는다.

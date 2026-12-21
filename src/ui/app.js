@@ -73,6 +73,7 @@ const LABEL = {
   edit_file: (a) => `파일 고치기: ${a.path || ''}`,
   run_command: (a) => `명령 실행: ${String(a.command || '').split('\n')[0].slice(0, 60)}`,
   web_fetch: (a) => `웹 가져오기: ${a.url || ''}`,
+  use_skill: (a) => `스킬: ${a.name || ''}${a.file ? ` · ${a.file}` : ''}`,
   save_memory: (a) => `기억하기: ${a.text || ''}`,
   delete_memory: (a) => `기억 지우기: ${a.text || ''}`,
 };
@@ -334,6 +335,7 @@ async function submit() {
   if (isBusy()) return ask('stop', chat.id);
   const text = input.value.trim();
   if (!text || sending) return;
+  $('slash').hidden = true;
   if (!active()) return openSettings();
   sending = true;
   const here = chat;
@@ -403,6 +405,8 @@ window.pixel.onAgent(async (e) => {
     if (e.message._reasoning && !live?.think) addThink(e.message._reasoning);
     finishAnswer(e.message, live?.box);
     live = null;
+  } else if (e.type === 'skill') {
+    append(el('div', 'ctx-note', `스킬 적용: ${e.name}`));
   } else if (e.type === 'context') {
     addContextNote(e);
   } else if (e.type === 'tool-start') {
@@ -439,8 +443,51 @@ window.pixel.onAgent(async (e) => {
 });
 
 $('composer').onsubmit = (e) => { e.preventDefault(); submit(); };
-input.oninput = fit;
+// ---------- / 로 스킬 고르기 ----------
+
+let skillCache = { at: 0, list: [] };
+async function userSkills() {
+  if (Date.now() - skillCache.at > 5000) skillCache = { at: Date.now(), list: (await ask('skillState')).skills.filter((x) => x.enabled && x.user) };
+  return skillCache.list;
+}
+async function showSlash() {
+  const box = $('slash');
+  const m = /^\/([a-z0-9-]*)$/.exec(input.value);
+  if (!m) return (box.hidden = true);
+  const hits = (await userSkills()).filter((x) => x.name.startsWith(m[1])).slice(0, 8);
+  box.replaceChildren();
+  for (const x of hits) {
+    const b = el('button', 'quiet');
+    b.type = 'button';
+    b.setAttribute('role', 'option');
+    b.append(el('b', '', `/${x.name}`), el('span', '', x.description));
+    b.onclick = () => pickSlash(x.name);
+    box.append(b);
+  }
+  if (!hits.length) box.append(el('p', 'note', m[1] ? '맞는 스킬이 없습니다.' : '등록된 스킬이 없습니다. 도구와 훅 창에서 스킬 폴더를 열어 추가하세요.'));
+  box.hidden = false;
+}
+function pickSlash(name) {
+  input.value = `/${name} `;
+  $('slash').hidden = true;
+  input.focus();
+  fit();
+}
+
+input.oninput = () => {
+  fit();
+  showSlash();
+};
 input.onkeydown = (e) => {
+  if (e.key === 'Tab' && !$('slash').hidden) {
+    const first = $('slash').querySelector('button');
+    if (first) {
+      e.preventDefault();
+      first.click();
+    }
+    return;
+  }
+  if (e.key === 'Escape') $('slash').hidden = true;
   // 한글을 조합하는 중의 Enter 는 글자를 확정하는 키다
   if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
   e.preventDefault();
@@ -805,8 +852,41 @@ $('context').onclick = async () => {
   ctxDlg.showModal();
 };
 
+const SOURCE_TEXT = { 앱: '앱', 폴더: '열린 폴더', 'Claude Code': 'Claude Code' };
+function renderSkills(st) {
+  const box = $('skill-list');
+  box.replaceChildren();
+  $('skill-claude').checked = st.claude;
+  if (!st.skills.length) box.append(el('p', 'note', `스킬이 없습니다. 스킬 폴더(${st.dir})에 이름별 폴더를 만들고 SKILL.md를 넣으세요.`));
+  for (const x of st.skills) {
+    const row = el('div', 'tool');
+    const info = el('div');
+    info.append(el('b', '', `/${x.name}`), el('span', '', x.problem ? `쓸 수 없음: ${x.problem}` : x.description));
+    info.title = `${x.path}\n${x.description}`;
+    if (x.problem) info.lastChild.className = 'bad';
+    const src = el('small', 'src', SOURCE_TEXT[x.source] || x.source);
+    const sel = el('select');
+    sel.setAttribute('aria-label', `${x.name} 사용`);
+    for (const [v, text] of [['on', '사용'], ['off', '사용 안 함']]) sel.append(Object.assign(el('option', '', text), { value: v }));
+    sel.value = x.enabled || x.problem ? (x.enabled ? 'on' : 'off') : 'off';
+    sel.disabled = Boolean(x.problem);
+    sel.onchange = async () => {
+      renderSkills(await ask('skillToggle', { name: x.name, on: sel.value === 'on' }));
+      skillCache.at = 0;
+    };
+    row.append(info, src, sel);
+    box.append(row);
+  }
+}
+$('skill-claude').onchange = async () => {
+  renderSkills(await ask('skillClaude', $('skill-claude').checked));
+  skillCache.at = 0;
+};
+$('skill-open').onclick = () => ask('skillOpen').catch((e) => mcpPreview(e.message, 'bad'));
+
 $('tools').onclick = async () => {
   renderBuiltin(await ask('builtinState'));
+  renderSkills(await ask('skillState'));
   renderMcp(await ask('mcpState'));
   hookResult('');
   renderHooks(await ask('hookState'));

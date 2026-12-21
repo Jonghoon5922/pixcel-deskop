@@ -20,6 +20,8 @@ await makeFixtures(work);
 await fs.writeFile(path.join(work, 'AGENTS.md'), '총무팀 폴더 규칙: 금액에는 단위를 붙인다');
 await fs.mkdir(data);
 await fs.writeFile(path.join(data, 'settings.json'), JSON.stringify({ lastFolder: work }));
+await fs.mkdir(path.join(data, 'skills', 'trip-report'), { recursive: true });
+await fs.writeFile(path.join(data, 'skills', 'trip-report', 'SKILL.md'), '---\nname: trip-report\ndescription: 출장 보고서를 회사 양식으로 정리한다\n---\n보고서 대상: $ARGUMENTS\n표로 정리한다.');
 if (shots) await fs.mkdir(shots, { recursive: true });
 
 const ANSWER = `국내 출장의 숙박비는 **1박 12만 원**까지 지급됩니다.
@@ -43,6 +45,7 @@ const llm = await fakeLlm((b) => {
     if (done < 2) return { calls: [['fake__move_file', { from: `보고서${done + 1}.docx`, to: '보관/' }]] };
     return { text: '옮겼습니다.' };
   }
+  if (asked.startsWith('/trip-report')) return { text: '양식대로 정리했습니다.' };
   if (asked.includes('기억해')) return last.role === 'tool' ? { text: '기억해 두겠습니다.' } : { calls: [['save_memory', { text: '사용자는 총무팀 소속' }]] };
   if (asked.includes('모델 목록')) {
     return last.role === 'tool' ? { text: `목록: ${last.content.includes('qwen-test') ? 'qwen-test' : '없음'}` } : { calls: [['web_fetch', { url: `http://127.0.0.1:${llmPort()}/v1/models` }]] };
@@ -245,8 +248,9 @@ try {
   await shot('11-훅');
 
   await click('#tools');
-  await until(`document.querySelector('.srv select')`, '도구 목록');
-  assert.equal(await js(`document.querySelectorAll('.srv select')[1].value`), 'auto', '항상 허용을 저장한다');
+  await until(`document.getElementById('mcp-dlg').open && document.querySelector('.srv select')`, '도구 목록');
+  // 창을 열면 목록을 다시 그리므로, 이전에 그려 둔 목록이 아니라 새 목록을 기다린다
+  await until(`[...document.querySelectorAll('.srv select')].map((s) => s.value).join() === 'ask,auto,ask'`, '항상 허용을 저장한다');
   await js(`document.getElementById('hook-log-box').open = true`);
   assert.ok(await js(`document.querySelectorAll('.hook-run').length >= 9`), '훅 실행 기록');
   assert.match(await js(`document.getElementById('hook-log').innerText`), /막음/);
@@ -287,7 +291,7 @@ try {
   assert.match(await js(`document.getElementById('log').innerText`), /목록: qwen-test/);
 
   await click('#tools');
-  await until(`document.querySelectorAll('#builtin-list select').length === 5`, '내장 도구 설정');
+  await until(`document.getElementById('mcp-dlg').open && document.querySelectorAll('#builtin-list select').length === 5`, '내장 도구 설정');
   await js(`{ const s = document.querySelector('#builtin-list select'); s.value = 'auto'; s.dispatchEvent(new Event('change')); }`);
   await sleep(300);
   assert.match(await fs.readFile(path.join(data, 'settings.json'), 'utf8'), /"write_file": "auto"/);
@@ -317,6 +321,28 @@ try {
   assert.match(await fs.readFile(path.join(data, 'memory', 'user.md'), 'utf8'), /- 사용자는 총무팀 소속/);
   assert.match(await js(`document.getElementById('context').textContent`), /기억 2개/);
   await shot('17-기억');
+
+  // 스킬: 도구와 훅 창에 보이고, / 로 골라 보내면 본문이 그 질문에 붙는다
+  await click('#tools');
+  await until(`document.getElementById('mcp-dlg').open && document.querySelector('#skill-list .tool')`, '스킬 목록');
+  await js(`document.getElementById('skill-list').scrollIntoView()`);
+  await shot('18-스킬목록');
+  assert.match(await js(`document.getElementById('skill-list').innerText`), /\/trip-report[\s\S]*출장 보고서를 회사 양식으로/);
+  await click('#mcp-close');
+  await click('#new-chat');
+  await type('input', '/tr');
+  await until(`!document.getElementById('slash').hidden && document.querySelector('#slash button')`, '스킬 후보');
+  await shot('19-스킬고르기');
+  await js(`document.getElementById('input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))`);
+  assert.equal(await js(`document.getElementById('input').value`), '/trip-report ');
+  await js(`{ const e = document.getElementById('input'); e.value += '3월 부산'; }`);
+  await click('#submit');
+  await until(`document.getElementById('status').textContent === '다 했습니다'`, '스킬 답변 끝');
+  assert.match(await js(`document.getElementById('log').innerText`), /스킬 적용: trip-report[\s\S]*양식대로 정리했습니다/);
+  const skillMsg = llm.requests.at(-1).body.messages.at(-1).content;
+  assert.match(skillMsg, /^\/trip-report 3월 부산\n\n<skill name="trip-report">[\s\S]*보고서 대상: 3월 부산/);
+  assert.match(llm.requests.at(-1).body.messages[0].content, /- trip-report: 출장 보고서를/);
+  await shot('20-스킬');
 
   await cdp('Emulation.setDeviceMetricsOverride', { width: 720, height: 520, deviceScaleFactor: 1, mobile: false });
   await sleep(200);

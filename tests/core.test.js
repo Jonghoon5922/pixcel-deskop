@@ -13,6 +13,7 @@ import { runAgent, buildMessages } from '../src/core/agent.js';
 import { McpServer, parseConfig, resultText, toolset, commandLine } from '../src/core/mcp.js';
 import { parseHooks, runHooks } from '../src/core/hooks.js';
 import { loadInstructions, Memory } from '../src/core/context.js';
+import { parseSkill, scanSkills, skillBody, skillFile, slashOf } from '../src/core/skills.js';
 
 let base;
 let root;
@@ -592,5 +593,76 @@ test('지침과 기억을 시스템 프롬프트에 넣고, 모델이 기억 도
     await runAgent({ client, caps: CAPS, history: ask('안녕'), root });
     assert.ok(!llm.requests[0].body.tools.some((t) => t.function.name.includes('memory')));
     assert.doesNotMatch(llm.requests[0].body.messages[0].content, /save_memory|<memory>/);
+  });
+});
+
+// ---------- 스킬 ----------
+
+async function makeSkills() {
+  const app = path.join(base, 'skills-app');
+  const proj = path.join(base, 'skills-proj');
+  const put = async (dir, name, text, extra = {}) => {
+    await fs.mkdir(path.join(dir, name), { recursive: true });
+    await fs.writeFile(path.join(dir, name, 'SKILL.md'), text);
+    for (const [p, t] of Object.entries(extra)) {
+      await fs.mkdir(path.dirname(path.join(dir, name, p)), { recursive: true });
+      await fs.writeFile(path.join(dir, name, p), t);
+    }
+  };
+  await put(app, 'report', '---\nname: report\ndescription: >\n  출장 보고서를 회사 양식으로\n  정리한다\n---\n# 보고서 쓰기\n대상: $ARGUMENTS\n양식은 ${CLAUDE_SKILL_DIR}/form.md 를 본다', { 'form.md': '| 날짜 | 장소 |', 'scripts/sum.py': 'print(1)', '.env': 'X=1' });
+  await put(proj, 'report', '---\nname: report\ndescription: 폴더 쪽 같은 이름\n---\n가려져야 한다');
+  await put(proj, 'deploy', '---\nname: deploy\ndescription: "배포한다: 사람만 부른다"\ndisable-model-invocation: true\n---\n배포 순서');
+  await put(proj, 'Bad Name', '---\ndescription: 이름이 이상하다\n---\n본문');
+  await put(proj, 'nodesc', '---\nname: nodesc\n---\n본문');
+  return [{ dir: app, source: '앱' }, { dir: proj, source: '폴더' }, { dir: path.join(base, 'none'), source: 'x' }];
+}
+
+test('SKILL.md 머리말을 읽고, 이름이 같으면 앞 폴더의 스킬을 쓴다', async () => {
+  assert.deepEqual(parseSkill('---\nname: a\ndescription: "따옴표: 안"\nuser-invocable: false\nlist: |\n  첫 줄\n  둘째 줄\n---\n\n본문'), {
+    meta: { name: 'a', description: '따옴표: 안', 'user-invocable': false, list: '첫 줄\n둘째 줄' },
+    body: '본문',
+  });
+  assert.deepEqual(parseSkill('머리말 없음'), { meta: {}, body: '머리말 없음' });
+  const list = await scanSkills(await makeSkills(), { off: ['nodesc'] });
+  assert.deepEqual(list.map((x) => [x.name, x.source, x.enabled, x.model]), [['report', '앱', true, true], ['bad name', '폴더', false, true], ['deploy', '폴더', true, false], ['nodesc', '폴더', false, true]]);
+  assert.equal(list[0].description, '출장 보고서를 회사 양식으로 정리한다');
+  assert.match(list[1].problem, /영문 소문자/);
+  assert.match(list[3].problem, /description/);
+  const body = await skillBody(list[0], '3월 부산 출장');
+  assert.match(body, /대상: 3월 부산 출장/);
+  assert.ok(body.includes(`${list[0].dir}/form.md`));
+  assert.match(body, /다른 파일.*form\.md, scripts\/sum\.py\]$/);
+  assert.doesNotMatch(body, /\.env/);
+  assert.match(await skillBody(list[2], '운영'), /배포 순서\n\nARGUMENTS: 운영/);
+  assert.equal(await skillFile(list[0], 'form.md'), '| 날짜 | 장소 |');
+  await assert.rejects(skillFile(list[0], '../../work-other/outside.txt'), /없습니다/);
+  await assert.rejects(skillFile(list[0], '.env'), /텍스트 파일만/);
+  assert.deepEqual(slashOf('/report 3월\n부산'), { name: 'report', args: '3월\n부산' });
+  assert.equal(slashOf('경로 /report'), null);
+});
+
+test('모델이 목록을 보고 스킬을 불러 쓰며, 사람만 부르는 스킬은 목록에 없다', async () => {
+  const skills = await scanSkills(await makeSkills());
+  const log = path.join(base, 'hook-skill.jsonl');
+  const reply = (b, n) => (n === 1 ? { calls: [['use_skill', { name: 'report' }], ['use_skill', { name: 'report', file: 'form.md' }], ['use_skill', { name: 'deploy' }]] } : { text: '정리했습니다' });
+  await withLlm(reply, async (llm, client) => {
+    const history = ask('출장 보고서 써 줘');
+    await runAgent({ client, caps: CAPS, history, root, skills, hook: hookRunner(hooksOf({ PreToolUse: [['Skill', 'log', log]] }), root) });
+    const sys = llm.requests[0].body.messages[0].content;
+    assert.match(sys, /쓸 수 있는 스킬[\s\S]*- report: 출장 보고서를 회사 양식으로 정리한다/);
+    assert.doesNotMatch(sys, /deploy|nodesc|bad name/);
+    const [body, file, deploy] = history.filter((m) => m.role === 'tool');
+    assert.match(body.content, /# 보고서 쓰기/);
+    assert.equal(file.content, '| 날짜 | 장소 |');
+    assert.match(deploy.content, /"deploy" 스킬은 없습니다. 쓸 수 있는 스킬: report/);
+    assert.deepEqual((await readLog(log)).map((e) => e.tool_input), [{ skill: 'report' }, { skill: 'report', file: 'form.md' }, { skill: 'deploy' }]);
+  });
+  // 사용자가 /이름 으로 고른 스킬은 그 질문에 붙여 보낸다
+  const msgs = buildMessages('sys', [{ role: 'user', content: '/deploy 운영', _skill: 'deploy', _skillText: '배포 순서' }], 10_000);
+  assert.match(msgs[1].content, /^\/deploy 운영\n\n<skill name="deploy">\n사용자가 이 스킬을 골랐습니다[\s\S]*배포 순서\n<\/skill>$/);
+  // 스킬이 없으면 도구도 넘기지 않는다
+  await withLlm(() => ({ text: '네' }), async (llm, client) => {
+    await runAgent({ client, caps: CAPS, history: ask('안녕'), root, skills: [] });
+    assert.ok(!llm.requests[0].body.tools.some((t) => t.function.name === 'use_skill'));
   });
 });

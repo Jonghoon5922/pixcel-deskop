@@ -188,3 +188,16 @@ input { width: 100%; padding: 8px 10px; background: var(--desk); border: 1px sol
 .grow { flex: 1; }
 #ctx-dlg textarea { display: block; width: 100%; margin-top: 6px; resize: vertical; padding: 8px 10px; background: var(--desk); border: 1px solid var(--line); border-radius: 2px; font: 14px/1.6 var(--body); }
 #ctx-dlg label { display: block; margin-top: 14px; }
+#slash { display: grid; gap: 0; max-height: 240px; overflow: auto; margin-bottom: 6px; background: var(--paper); border: 1px solid var(--line); pointer-events: auto; }
+#slash[hidden] { display: none; }
+#slash button { display: flex; gap: 10px; align-items: baseline; text-align: left; padding: 7px 12px; border: 0; border-top: 1px solid var(--line); background: none; min-width: 0; }
+#slash button:first-child { border-top: 0; background: var(--desk); }
+#slash button:hover { background: var(--desk); }
+#slash b { font: 600 13px var(--mono); white-space: nowrap; }
+#slash span { font-size: 13px; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#slash .note { padding: 6px 12px; margin: 0; }
+#skill-list .src { font-size: 12px; color: var(--soft); white-space: nowrap; }
+#skill-list .bad { color: var(--bad); }
+label.check { display: flex; align-items: center; gap: 6px; font-size: 13px; margin: 0; flex: 1; min-width: 0; }
+label.check input { width: auto; flex: none; margin: 0; }
+label.check code { font-size: 12px; }

@@ -11,6 +11,7 @@ import { McpServer, McpError, commandLine, parseConfig, toolset } from '../core/
 import { EVENTS, HookConfigError, parseHooks, runHooks } from '../core/hooks.js';
 import { CHOICES, modeOf } from '../core/tools.js';
 import { loadInstructions, Memory, MemoryError, INSTRUCTION_FILES } from '../core/context.js';
+import { scanSkills, skillBody, slashOf } from '../core/skills.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PAGE = path.join(HERE, '../ui/index.html');
@@ -175,6 +176,24 @@ async function contextState() {
   };
 }
 
+// ---------- 스킬 ----------
+
+const appSkillsDir = () => path.join(app.getPath('userData'), 'skills');
+
+/** 앞의 것이 우선한다: 앱의 스킬 → 열린 폴더의 스킬 → (켰으면) Claude Code 개인 스킬 */
+function skillDirs(folder) {
+  const dirs = [{ dir: appSkillsDir(), source: '앱' }];
+  if (folder) dirs.push({ dir: path.join(folder, '.claude', 'skills'), source: '폴더' }, { dir: path.join(folder, '.agents', 'skills'), source: '폴더' });
+  if (store.settings.claudeSkills) dirs.push({ dir: path.join(os.homedir(), '.claude', 'skills'), source: 'Claude Code' });
+  return dirs;
+}
+const skillsFor = (folder) => scanSkills(skillDirs(folder), { off: store.settings.skillsOff });
+
+async function skillState() {
+  const folder = state().lastFolder;
+  return { dir: appSkillsDir(), folder, claude: Boolean(store.settings.claudeSkills), skills: (await skillsFor(folder)).map(({ dir, ...x }) => ({ ...x, path: dir })) };
+}
+
 // ---------- 훅 ----------
 
 const hooksFile = () => path.join(app.getPath('userData'), 'hooks.json');
@@ -282,6 +301,15 @@ async function runChat(chat, profile, isNew) {
     }
     const { ins, mem } = await contextFor(chat, profile);
     if (ins.files.length || mem.count || ins.notes.length) emit({ type: 'context', files: ins.files.map((f) => f.label), memories: mem.count, notes: ins.notes, cut: ins.cut });
+    const skills = await skillsFor(chat.folder);
+    // "/이름 할 일" 로 사용자가 고른 스킬은 그 질문에 붙여 둔다. 이어지는 대화에서도 같은 안내를 보게 된다
+    const slash = slashOf(prompt.content);
+    const picked = slash && skills.find((x) => x.name === slash.name && x.enabled && x.user);
+    if (picked && !prompt._skill) {
+      prompt._skill = picked.name;
+      prompt._skillText = await skillBody(picked, slash.args);
+      emit({ type: 'skill', name: picked.name });
+    }
     const r = await runAgent({
       client: clientFor(profile, decryptKey(profile)),
       caps: profile.caps || {},
@@ -301,6 +329,7 @@ async function runChat(chat, profile, isNew) {
       instructions: ins.text,
       memoryText: mem.text,
       memory: memoryOn() ? memory : null,
+      skills,
     });
     chat.usage = { input: (chat.usage?.input || 0) + r.usage.input, output: (chat.usage?.output || 0) + r.usage.output };
     end = { type: 'end', status: r.status, usage: chat.usage, reason: r.reason };
@@ -444,6 +473,29 @@ function registerIpc() {
   handle('builtin-state', () => builtinState());
 
   handle('context-state', () => contextState());
+
+  handle('skill-state', () => skillState());
+
+  handle('skill-toggle', ({ name, on }) => {
+    const off = new Set(store.settings.skillsOff);
+    if (on) off.delete(name);
+    else off.add(String(name));
+    store.settings.skillsOff = [...off];
+    store.saveSettings();
+    return skillState();
+  });
+
+  handle('skill-claude', (on) => {
+    store.settings.claudeSkills = Boolean(on);
+    store.saveSettings();
+    return skillState();
+  });
+
+  handle('skill-open', async () => {
+    fs.mkdirSync(appSkillsDir(), { recursive: true });
+    const err = await shell.openPath(appSkillsDir());
+    if (err) throw new Error(err);
+  });
 
   handle('instructions-save', async (text) => {
     const body = String(text ?? '').trim();

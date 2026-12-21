@@ -162,6 +162,7 @@ vLLM, Ollama, SGLang, llama.cpp, LM Studio와 OpenAI 호환 업체 API를 지원
 > 2026-12-21: 훅을 만들었다(이벤트 8개, `hooks.json`). 이후 순서는 작업 도구 확장 → 지침·메모리 → 스킬 → 서브에이전트로 정했다.
 > 2026-12-21: 작업 도구(파일 쓰기·고치기, 명령 실행, 웹 가져오기)를 만들었다. 훅에는 내장 도구를 Claude Code 이름(Write, Edit, Bash 등)으로 넘긴다. 다음은 지침·메모리다.
 > 2026-12-21: 지침(내 지침, 폴더와 위 폴더의 AGENTS.md·CLAUDE.md·PIXEL.md, `@` 가져오기)과 기억(`save_memory`·`delete_memory`, 사용자·폴더 범위)을 만들었다. 다음은 스킬이다.
+> 2026-12-21: 스킬(SKILL.md, 앱·폴더·Claude Code 개인 스킬, `use_skill`, `/이름` 직접 부르기)을 만들었다. 사용자의 Claude Code 스킬 9개가 그대로 읽히는 것을 확인했다. 다음은 서브에이전트다.
 
 | 단계 | 만드는 것 | 완료 기준 |
 |---|---|---|
