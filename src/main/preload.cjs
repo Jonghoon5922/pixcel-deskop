@@ -12,6 +12,8 @@ contextBridge.exposeInMainWorld('pixel', {
   pickFolder: call('pick-folder'),
   openChat: call('open-chat'),
   deleteChat: call('delete-chat'),
+  chatGroup: call('chat-group'),
+  foldGroup: call('fold-group'),
   send: call('send'),
   stop: call('stop'),
   openLink: call('open-link'),

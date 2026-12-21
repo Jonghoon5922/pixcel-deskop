@@ -163,8 +163,14 @@ try {
   await shot('4-답변중');
   await until(`document.getElementById('status').textContent === '다 했습니다'`, '답변 끝');
   assert.match(await js(`document.getElementById('log').innerText`), /12만 원/);
-  assert.equal(await js(`document.querySelectorAll('#log details:not(.think)').length`), 3);
+  assert.equal(await js(`document.querySelectorAll('#log details.tool').length`), 3);
   assert.equal(await js(`document.querySelectorAll('#log .fail').length`), 1);
+  // 생각 과정과 도구 호출 3번은 접힌 작업 묶음 하나에 들어가고, 최종 답은 묶음 밖에 있다
+  assert.equal(await js(`document.querySelectorAll('#log details.work').length`), 1);
+  assert.match(await js(`document.querySelector('#log details.work > summary').textContent`), /^작업 \d+초 · 도구 3번 · 실패 1$/);
+  assert.equal(await js(`document.querySelector('#log details.work').open`), false, '답이 끝나면 묶음을 접는다');
+  assert.equal(await js(`document.querySelectorAll('#log .work-body details.tool, #log .work-body details.think').length`), 4);
+  assert.equal(await js(`document.querySelectorAll('#log > .answer').length`), 1, '최종 답은 묶음 밖에 둔다');
   assert.equal(await js(`document.querySelectorAll('#log img, #log script').length`), 0, '답변의 그림과 스크립트를 막는다');
   assert.equal(await js(`window.hacked`), undefined);
   await shot('5-답변');
@@ -189,7 +195,8 @@ try {
   assert.equal(await js(`document.querySelectorAll('.user').length`), 0);
   await click('.chat .open');
   await until(`document.querySelectorAll('.user').length === 3`, '대화 다시 열기');
-  assert.equal(await js(`document.querySelectorAll('#log details:not(.think)').length`), 3);
+  assert.equal(await js(`document.querySelectorAll('#log details.tool').length`), 3);
+  assert.match(await js(`document.querySelector('#log details.work > summary').textContent`), /^작업 \d+초 · 도구 3번 · 실패 1$/, '다시 열어도 같은 묶음으로 그린다');
 
   // 실행 중에 지운 대화가 되살아나지 않는다
   await click('#new-chat');
@@ -256,8 +263,8 @@ try {
   await until(`document.querySelector('.approve pre')?.textContent.includes('보고서2')`, '두 번째 승인 요청');
   await click('.approve .btn:not(.primary)'); // 항상 허용
   await until(`document.getElementById('status').textContent === '다 했습니다'`, 'MCP 답변 끝');
-  const rows = await js(`[...document.querySelectorAll('#log details:not(.think)')].map((d) => d.className + ':' + d.querySelector('.got').textContent)`);
-  assert.deepEqual(rows, ['fail:거부됨', ':완료']);
+  const rows = await js(`[...document.querySelectorAll('#log details.tool')].map((d) => d.className + ':' + d.querySelector('.got').textContent)`);
+  assert.deepEqual(rows, ['tool fail:거부됨', 'tool:완료']);
   assert.match(await js(`[...document.querySelectorAll('#log details pre')].at(-1).textContent`), /moved 보고서2\.docx -> 보관/);
   const events = (await fs.readFile(hookLog, 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
   const names = events.map((e) => e.hook_event_name + (e.tool_name ? `:${e.tool_name}` : '') + (e.notification_type ? `:${e.notification_type}` : ''));
@@ -375,10 +382,10 @@ try {
   await type('input', '규정과 회의록을 나눠서 조사해 줘');
   await click('#submit');
   await until(`document.getElementById('status').textContent === '다 했습니다'`, '하위 에이전트 답변 끝');
-  const subRows = await js(`[...document.querySelectorAll('#log details:not(.think)')].map((d) => d.querySelector('.what').textContent + ':' + d.querySelector('.got').textContent)`);
+  const subRows = await js(`[...document.querySelectorAll('#log details.tool')].map((d) => d.querySelector('.what').textContent + ':' + d.querySelector('.got').textContent)`);
   assert.equal(subRows[0], '하위 작업: 규정 조사:도구 1회');
   assert.match(subRows[1], /^하위 작업: 회의록 조사 \(checker\):도구 1회 · qwen-test$/, '에이전트 정의의 model 로 등록된 연결을 찾는다');
-  await js(`document.querySelector('#log details:not(.think)').open = true`);
+  await js(`document.querySelector('#log details.tool').open = true`);
   assert.match(await js(`document.querySelector('#log details pre').textContent`), /한 일:\n- 폴더 보기: 맨 위 \(\d+개\)[\s\S]*결과:\n조사 결과: 규정 폴더를/);
   await shot('21-하위에이전트');
   const subChat = (await fs.readdir(path.join(data, 'conversations'), { withFileTypes: true })).find((d) => d.isDirectory());
@@ -403,6 +410,22 @@ try {
   } finally {
     await remote.close();
   }
+
+  // 대화 목록을 폴더별로 묶고 접는다. 고른 보기는 설정에 남는다
+  const dated = await js(`document.querySelectorAll('#chats .chat').length`);
+  await click('#chat-sort [data-g="folder"]');
+  await until(`document.querySelector('#chats .group')`, '폴더별 목록');
+  assert.deepEqual(await js(`[...document.querySelectorAll('#chats .group')].map((g) => g.querySelector('.name').textContent + ':' + g.querySelector('.n').textContent)`), [`총무팀 문서:${dated - 1}`, '폴더 없이 나눈 대화:1'], '연 폴더별로 묶고, 폴더를 닫고 나눈 대화는 맨 아래에 둔다');
+  assert.equal(await js(`document.querySelector('#chat-sort [data-g="folder"]').getAttribute('aria-pressed')`), 'true');
+  await shot('9b-폴더별');
+  await click('#chats .group');
+  await until(`document.querySelector('#chats .group.shut')`, '폴더 접기');
+  assert.equal(await js(`document.querySelectorAll('#chats .chat').length`), 1, '접은 폴더의 대화만 숨긴다');
+  assert.match(await fs.readFile(path.join(data, 'settings.json'), 'utf8'), /"chatGroup":\s*"folder"/);
+  await click('#chats .group');
+  await until(`document.querySelectorAll('#chats .chat').length === ${dated}`, '폴더 펼치기');
+  await click('#chat-sort [data-g="date"]');
+  await until(`document.querySelector('#chats h3')`, '날짜별 목록');
 
   // 문서 형식: PDF 와 xlsx 를 실제로 읽는다(포장된 앱에서 라이브러리 경로가 깨지지 않았는지)
   await click('#new-chat');

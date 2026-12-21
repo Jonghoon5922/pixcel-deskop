@@ -232,6 +232,7 @@ PixelCrew는 훅으로 상태(일하는 중, 승인 대기, 끝남)와 도구 �
 | `src/ui/` | 채팅 화면. `crew-art.js`와 글꼴은 PixelCrew에서 복사했다 |
 
 - 설정과 대화는 `%APPDATA%\PixelDesktop`에 저장한다. API 키는 암호화하지만 대화는 암호화하지 않는다.
+- 대화 화면은 답변 하나에서 도구를 쓰면 생각 과정·도구 호출·중간 설명을 `details.work` 묶음 하나에 넣고 최종 답만 밖에 둔다. 걸린 시간은 질문의 `_ts`부터 마지막 메시지의 `_ts`까지다. 대화 목록은 날짜별 또는 폴더별(대화의 `folder`)로 묶는다. 고른 보기는 `settings.json`의 `chatGroup`에, 접은 폴더는 `foldedGroups`에 남는다.
 - API 키와 MCP 환경 변수는 Electron `safeStorage`의 비동기 API(Windows는 DPAPI)로 암호화한다. 예전 판이 동기 API로 암호화한 값도 그대로 풀리고, 운영체제가 다시 암호화하라고 하면 새로 암호화해 저장한다. 암호화된 값은 그 PC의 그 Windows 계정에서만 풀린다.
 - 읽을 수 있는 형식은 텍스트, PDF, docx, xlsx, pptx, hwpx, hwp다(`src/core/documents.js`).
   - pptx: `presentation.xml`의 순서대로 슬라이드를 읽고, 발표자 노트를 붙인다. 슬라이드 번호 필드는 뺀다.

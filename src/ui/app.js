@@ -13,6 +13,10 @@ let useFolder = true;
 let busy = new Set();
 let live = null; // 받는 중인 답변 { text, reasoning, box, think }
 let toolRows = new Map(); // 도구 호출 ID → 화면의 줄
+// 답변 하나에서 도구를 쓰면 생각 과정·도구 호출·중간 설명을 접히는 묶음 하나에 모은다. 최종 답은 묶음 밖에 둔다
+let work = null; // 지금 답변의 작업 묶음 { row, body, tools, fails, start }
+let loose = []; // 아직 묶음이 없을 때 그린 생각 과정. 도구를 쓰기 시작하면 묶음으로 옮긴다
+let turnStart = 0; // 지금 답변을 시작한 시각(질문을 보낸 때)
 let toolArgs = new Map(); // 도구 호출 ID → 입력값
 
 /** IPC 호출. 실패하면 문구를 담은 Error 를 던진다 */
@@ -62,7 +66,48 @@ function addContextNote(e) {
   append(row);
 }
 /** 훅이 모델에게 더 하라고 요청했거나 무언가를 막았을 때 보여 준다 */
-const addHookNote = (text) => append(el('div', 'hook-note', text));
+const addHookNote = (text) => (work ? inWork(el('div', 'hook-note', text)) : append(el('div', 'hook-note', text)));
+
+const seconds = (ms) => (ms >= 60_000 ? `${Math.floor(ms / 60_000)}분 ${Math.round((ms % 60_000) / 1000)}초` : `${Math.max(1, Math.round(ms / 1000))}초`);
+function labelWork(end) {
+  const parts = [end && work.start ? `작업 ${seconds(end - work.start)}` : end ? '작업' : '작업 중', `도구 ${work.tools}번`];
+  if (work.fails) parts.push(`실패 ${work.fails}`);
+  work.row.querySelector('.what').textContent = parts.join(' · ');
+  work.row.classList.toggle('bad', work.fails > 0);
+}
+/** 이번 답변의 작업 묶음. 없으면 만들고, 먼저 그려 둔 생각 과정을 그 안으로 옮긴다 */
+function workBody() {
+  if (work) return work.body;
+  const row = el('details', 'work');
+  row.open = Boolean(busy.size && chat?.id && busy.has(chat.id)); // 일하는 동안에는 펼쳐 두고, 끝나면 접는다
+  const sum = el('summary');
+  sum.append(el('span', 'what', ''));
+  const body = el('div', 'work-body');
+  row.append(sum, body);
+  const first = loose.find((n) => n.isConnected);
+  if (first) log.insertBefore(row, first);
+  else append(row);
+  for (const n of loose) if (n.isConnected) body.append(n);
+  loose = [];
+  work = { row, body, tools: 0, fails: 0, start: turnStart };
+  labelWork();
+  return body;
+}
+function inWork(node) {
+  const stick = nearEnd();
+  workBody().append(node);
+  if (stick) log.scrollTop = log.scrollHeight;
+  return node;
+}
+/** 답변이 끝나면 묶음을 접고 걸린 시간을 적는다 */
+function closeWork(end) {
+  if (work) {
+    labelWork(end || Date.now());
+    work.row.open = false;
+  }
+  work = null;
+  loose = [];
+}
 
 const LABEL = {
   list_files: (a) => `폴더 보기: ${a.path || '맨 위'}`,
@@ -83,18 +128,25 @@ const ACTION = new Set(['write_file', 'edit_file', 'run_command', 'web_fetch', '
 const toolLabel = (name, args, label) => label || (Object.hasOwn(LABEL, name) ? LABEL[name](args || {}) : `알 수 없는 도구: ${name}`);
 
 function addTool(id, name, args, label) {
-  const row = el('details', 'wait');
+  const row = el('details', 'tool wait');
   const sum = el('summary');
   sum.append(el('span', 'what', toolLabel(name, args, label)), el('span', 'got', ''));
   // 외부 도구와 작업 도구는 무엇을 넘겼는지도 펼쳐 볼 수 있게 한다
   if ((label || ACTION.has(name)) && args && Object.keys(args).length) row.dataset.args = JSON.stringify(args, null, 1);
   row.append(sum, el('pre'));
   toolRows.set(id, row);
-  return append(row);
+  inWork(row);
+  work.tools += 1;
+  labelWork();
+  return row;
 }
 function endTool(m) {
   const row = toolRows.get(m.tool_call_id) || addTool(m.tool_call_id, m._name, toolArgs.get(m.tool_call_id), m._label);
-  row.className = m._ok ? '' : 'fail';
+  row.className = m._ok ? 'tool' : 'tool fail';
+  if (!m._ok && work && work.body.contains(row)) {
+    work.fails += 1;
+    labelWork();
+  }
   row.querySelector('.got').textContent = m._summary || '';
   // 하위 에이전트는 무엇을 했는지 먼저 보여 준다
   const steps = m._steps?.length ? `한 일:\n${m._steps.map((x) => `- ${toolLabel(x.name, x.args, x.label)}${x.summary ? ` (${x.summary})` : ''}`).join('\n')}\n\n` : '';
@@ -144,11 +196,16 @@ function addThink(text) {
   const sum = el('summary');
   sum.append(el('span', '', '생각 과정'));
   row.append(sum, el('pre', '', text));
+  if (work) return inWork(row);
+  loose.push(row);
   return append(row);
 }
 
 function finishAnswer(m, box) {
   if (!m.content) return box?.remove();
+  // 도구를 부르며 쓴 중간 설명은 작업 묶음에 넣는다
+  if (m.tool_calls) box = inWork(box || el('div', 'answer'));
+  else closeWork(m._ts);
   box ||= append(el('div', 'answer'));
   box.innerHTML = markdown(m.content);
   for (const pre of box.querySelectorAll('pre')) pre.tabIndex = 0;
@@ -219,35 +276,82 @@ const folder = () => (useFolder ? state.lastFolder : null);
 const active = () => state.profiles.find((p) => p.id === state.activeProfile);
 const isBusy = () => Boolean(chat?.id && busy.has(chat.id));
 
+/** 대화 목록의 한 줄 */
+function chatRow(c) {
+  const row = el('div', `chat${c.id === chat?.id ? ' on' : ''}${busy.has(c.id) ? ' busy' : ''}`);
+  const open = el('button', 'open', c.title);
+  open.title = c.title;
+  open.onclick = () => openChat(c.id);
+  const del = el('button', 'del', '삭제');
+  del.setAttribute('aria-label', `${c.title} 삭제`);
+  del.onclick = async () => {
+    if (!del.classList.contains('sure')) {
+      del.classList.add('sure');
+      del.textContent = '정말 삭제';
+      setTimeout(() => { del.classList.remove('sure'); del.textContent = '삭제'; }, 2500);
+      return;
+    }
+    state = await ask('deleteChat', c.id);
+    busy.delete(c.id);
+    if (chat?.id === c.id) newChat();
+    else renderChrome();
+  };
+  row.append(open, del);
+  return row;
+}
+
+const NO_FOLDER = '';
+/** 대화 목록: 날짜별(오늘·지난 7일·이전) 또는 폴더별. 폴더별은 최근에 쓴 폴더가 위에 오고, 머리를 눌러 접는다 */
+function renderChats(nav) {
+  const byFolder = state.chatGroup === 'folder';
+  for (const b of $('chat-sort').querySelectorAll('button')) b.setAttribute('aria-pressed', String((b.dataset.g === 'folder') === byFolder));
+  if (!byFolder) {
+    let group = '';
+    const today = new Date().setHours(0, 0, 0, 0);
+    for (const c of state.chats) {
+      const name = c.updated >= today ? '오늘' : c.updated >= today - 6 * 864e5 ? '지난 7일' : '이전';
+      if (name !== group) nav.append(el('h3', '', (group = name)));
+      nav.append(chatRow(c));
+    }
+    return;
+  }
+  const groups = new Map();
+  for (const c of state.chats) {
+    const key = c.folder || NO_FOLDER;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(c);
+  }
+  // 폴더 없이 나눈 대화는 맨 아래에 둔다
+  const keys = [...groups.keys()].sort((x, y) => (x === NO_FOLDER) - (y === NO_FOLDER));
+  const folded = new Set(state.foldedGroups || []);
+  for (const key of keys) {
+    const list = groups.get(key);
+    const shut = folded.has(key);
+    const live = list.filter((c) => busy.has(c.id)).length;
+    const head = el('button', `group${shut ? ' shut' : ''}`);
+    head.append(el('span', 'name', key ? baseName(key) : '폴더 없이 나눈 대화'), el('span', 'n', live && shut ? `${list.length} · 일하는 중 ${live}` : String(list.length)));
+    head.title = key || '폴더를 열지 않고 나눈 대화';
+    head.setAttribute('aria-expanded', String(!shut));
+    head.onclick = async () => {
+      state = await ask('foldGroup', { key, folded: !shut });
+      renderChrome();
+    };
+    nav.append(head);
+    if (!shut) for (const c of list) nav.append(chatRow(c));
+  }
+}
+
+for (const b of $('chat-sort').querySelectorAll('button')) {
+  b.onclick = async () => {
+    state = await ask('chatGroup', b.dataset.g);
+    renderChrome();
+  };
+}
+
 function renderChrome() {
   const nav = $('chats');
   nav.replaceChildren();
-  let group = '';
-  const today = new Date().setHours(0, 0, 0, 0);
-  for (const c of state.chats) {
-    const name = c.updated >= today ? '오늘' : c.updated >= today - 6 * 864e5 ? '지난 7일' : '이전';
-    if (name !== group) nav.append(el('h3', '', (group = name)));
-    const row = el('div', `chat${c.id === chat?.id ? ' on' : ''}${busy.has(c.id) ? ' busy' : ''}`);
-    const open = el('button', 'open', c.title);
-    open.title = c.title;
-    open.onclick = () => openChat(c.id);
-    const del = el('button', 'del', '삭제');
-    del.setAttribute('aria-label', `${c.title} 삭제`);
-    del.onclick = async () => {
-      if (!del.classList.contains('sure')) {
-        del.classList.add('sure');
-        del.textContent = '정말 삭제';
-        setTimeout(() => { del.classList.remove('sure'); del.textContent = '삭제'; }, 2500);
-        return;
-      }
-      state = await ask('deleteChat', c.id);
-      busy.delete(c.id);
-      if (chat?.id === c.id) newChat();
-      else renderChrome();
-    };
-    row.append(open, del);
-    nav.append(row);
-  }
+  renderChats(nav);
   if (!state.chats.length) nav.append(el('p', 'empty-list', '나눈 대화가 여기에 쌓입니다.'));
 
   const ctx = $('context');
@@ -285,15 +389,22 @@ function renderLog() {
   toolRows = new Map();
   toolArgs = new Map();
   live = null;
+  work = null;
+  loose = [];
   if (!chat?.messages.length) return hello();
   for (const m of chat.messages) drawMessage(m);
+  if (!isBusy()) closeWork(chat.messages.at(-1)?._ts);
   if (chat.lastError) addProblem(chat.lastError);
   log.scrollTop = log.scrollHeight;
 }
 
 function drawMessage(m) {
   if (m.role === 'user' && m._hook) return addHookNote(m.content);
-  if (m.role === 'user') return addUser(m.content, m._blocked);
+  if (m.role === 'user') {
+    closeWork();
+    turnStart = m._ts || 0;
+    return addUser(m.content, m._blocked);
+  }
   if (m.role === 'tool') return endTool(m);
   for (const c of m.tool_calls || []) {
     try { toolArgs.set(c.id, JSON.parse(c.function.arguments)); } catch { /* 표시만 비운다 */ }
@@ -367,6 +478,8 @@ async function submit() {
         log.replaceChildren();
       }
       log.querySelectorAll('.problem').forEach((n) => n.remove());
+      closeWork();
+      turnStart = Date.now();
       addUser(text);
       input.value = '';
       fit();
@@ -446,6 +559,7 @@ window.pixel.onAgent(async (e) => {
     say('찾은 내용을 확인하고 있습니다', 'type');
   } else if (e.type === 'end') {
     live = null;
+    closeWork();
     if (e.usage) chat.usage = e.usage;
     if (e.status === 'error' && e.blocked) {
       [...log.querySelectorAll('.user')].at(-1)?.classList.add('blocked');

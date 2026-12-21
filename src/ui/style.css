@@ -44,6 +44,14 @@ button:disabled { cursor: default; opacity: .5; }
 aside { display: flex; flex-direction: column; min-height: 0; padding: 14px 12px 12px; border-right: 1px solid var(--line); }
 nav { flex: 1; overflow-y: auto; margin: 14px -4px 10px; padding: 0 4px; }
 aside h3 { margin: 12px 8px 4px; color: var(--soft); }
+.seg { display: flex; gap: 2px; margin: 12px 0 0; }
+.seg button { flex: 1; border: 1px solid var(--line); background: none; color: var(--soft); padding: 4px 0; font-size: 12px; border-radius: 2px; }
+.seg button[aria-pressed="true"] { background: var(--paper); color: var(--ink); font-weight: 600; }
+nav .group { display: flex; width: 100%; align-items: baseline; gap: 6px; margin: 12px 0 2px; padding: 2px 8px; border: 0; background: none; color: var(--soft); text-align: left; font-size: 12px; }
+nav .group::before { content: '▾'; width: 10px; }
+nav .group.shut::before { content: '▸'; }
+nav .group .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+nav .group:hover { color: var(--ink); }
 .chat { display: flex; align-items: center; border-radius: 3px; }
 .chat:hover { background: color-mix(in srgb, var(--suit-wash) 60%, transparent); }
 .chat.on { background: var(--suit-wash); }
@@ -104,6 +112,14 @@ summary::before { content: ''; flex: none; width: 6px; height: 6px; background: 
 .fail summary::before { background: var(--bad); }
 .wait summary::before { background: var(--beanie); }
 .think summary::before { background: var(--line); }
+.work { margin-block: 6px; }
+.work > summary::before { background: var(--line); }
+.work.bad > summary::before { background: var(--bad); }
+.work > summary .what { color: var(--soft); }
+.work > summary::after { content: '▸'; color: var(--soft); font-size: 11px; }
+.work[open] > summary::after { content: '▾'; }
+.work-body { margin: 2px 0 6px 2px; padding-left: 12px; border-left: 2px solid var(--line); }
+.work-body .answer { font-size: 14px; color: var(--soft); }
 summary:hover { color: var(--ink); }
 summary .what { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink); }
 summary .got { flex: none; }

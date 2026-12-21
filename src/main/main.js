@@ -316,6 +316,8 @@ function state() {
     activeProfile: store.settings.activeProfile,
     lastFolder: store.settings.lastFolder && fs.existsSync(store.settings.lastFolder) ? store.settings.lastFolder : null,
     chats: store.list(),
+    chatGroup: store.settings.chatGroup === 'folder' ? 'folder' : 'date',
+    foldedGroups: store.settings.foldedGroups || [],
     running: [...running.keys()],
     mcpReady: mcpState().filter((m) => m.status === 'ready').length,
     hookCount: hookState().count,
@@ -549,6 +551,23 @@ function registerIpc() {
     store.settings.skillsOff = [...off];
     store.saveSettings();
     return skillState();
+  });
+
+  // 대화 목록을 날짜별·폴더별로 묶는 방식과 접어 둔 폴더
+  handle('chat-group', (mode) => {
+    store.settings.chatGroup = mode === 'folder' ? 'folder' : 'date';
+    store.saveSettings();
+    return state();
+  });
+  handle('fold-group', ({ key, folded } = {}) => {
+    const set = new Set(store.settings.foldedGroups || []);
+    if (folded) set.add(String(key ?? ''));
+    else set.delete(String(key ?? ''));
+    // 지운 폴더의 기록이 쌓이지 않게, 대화가 남아 있는 폴더만 둔다
+    const live = new Set(store.list().map((c) => c.folder || ''));
+    store.settings.foldedGroups = [...set].filter((k) => live.has(k));
+    store.saveSettings();
+    return state();
   });
 
   handle('skill-claude', (on) => {
