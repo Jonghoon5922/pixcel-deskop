@@ -2,7 +2,11 @@
 
 LLM을 골라 쓰는 개인용 데스크톱 에이전트다. 이미 실행 중인 모델(vLLM, Ollama 등)이나 업체 API를 등록하면, 사용자가 연 폴더의 문서를 찾아 읽고, 승인을 받아 파일을 만들거나 고치고 명령을 실행한다. 쓰는 법은 [docs/guide.md](docs/guide.md)에, 설계는 [SPEC.md](SPEC.md)에 있다.
 
+Node.js 22.13 이상과 Git이 필요하다. 아직 설치 파일이 없으므로 소스를 받아 실행한다(자세한 순서는 [가이드의 설치와 실행](docs/guide.md#설치와-실행)).
+
 ```bash
+git clone https://github.com/Jonghoon5922/pixcel-deskop.git
+cd pixcel-deskop
 npm install
 npm start        # 앱 실행
 npm test         # 핵심부 테스트

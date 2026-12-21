@@ -6,6 +6,7 @@
 
 ## 차례
 
+- [설치와 실행](#설치와-실행)
 - [처음 연결하기](#처음-연결하기)
 - [대화하기](#대화하기)
 - [폴더 열기](#폴더-열기)
@@ -18,6 +19,27 @@
 - [PixelCrew와 함께 쓰기](#pixelcrew와-함께-쓰기)
 - [문제가 생겼을 때](#문제가-생겼을-때)
 - [데이터 위치](#데이터-위치)
+
+## 설치와 실행
+
+아직 설치 파일이 없으므로 소스를 받아 실행한다. 저장소가 비공개라서 저장소 주인이 GitHub에서 협업자로 초대해야 받을 수 있다.
+
+1. [Node.js](https://nodejs.org) 22.13 이상(LTS 권장)과 [Git](https://git-scm.com)을 설치한다.
+2. PowerShell에서 받고 설치한다.
+
+   ```powershell
+   git clone https://github.com/Jonghoon5922/pixcel-deskop.git
+   cd pixcel-deskop
+   npm install
+   ```
+3. 실행한다. 다음부터는 이 폴더에서 이 명령만 치면 된다.
+
+   ```powershell
+   npm start
+   ```
+4. 새 버전을 받을 때는 `git pull` 뒤에 `npm install`을 한 번 더 하고 `npm start`로 켠다.
+
+`npm install`이 Electron(약 100MB)을 받으므로 처음에는 몇 분 걸린다. 회사망에서 Electron을 받지 못하면 프록시 설정(`npm config set proxy …`)을 확인한다.
 
 ## 처음 연결하기
 
