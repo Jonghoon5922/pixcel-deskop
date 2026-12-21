@@ -933,8 +933,8 @@ function renderAgents(st) {
     const row = el('div', 'tool');
     const info = el('div');
     info.append(el('b', '', x.name), el('span', '', x.description || '(설명 없음)'));
-    info.title = [x.file, x.tools ? `도구: ${x.tools.join(', ')}` : ''].filter(Boolean).join('\n');
-    row.append(info, el('small', 'src', x.tools ? `도구 ${x.tools.length}개 · ${SOURCE_TEXT[x.source] || x.source}` : SOURCE_TEXT[x.source] || x.source));
+    info.title = [x.file, x.tools ? `도구: ${x.tools.join(', ')}` : '', x.model ? `모델: ${x.model}` : ''].filter(Boolean).join('\n');
+    row.append(info, el('small', 'src', [x.model ? `모델 ${x.model}` : '', x.tools ? `도구 ${x.tools.length}개` : '', SOURCE_TEXT[x.source] || x.source].filter(Boolean).join(' · ')));
     box.append(row);
   }
 }

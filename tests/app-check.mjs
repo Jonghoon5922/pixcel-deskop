@@ -24,6 +24,8 @@ await fs.mkdir(data);
 await fs.writeFile(path.join(data, 'settings.json'), JSON.stringify({ lastFolder: work }));
 await fs.mkdir(path.join(data, 'skills', 'trip-report'), { recursive: true });
 await fs.writeFile(path.join(data, 'skills', 'trip-report', 'SKILL.md'), '---\nname: trip-report\ndescription: 출장 보고서를 회사 양식으로 정리한다\n---\n보고서 대상: $ARGUMENTS\n표로 정리한다.');
+await fs.mkdir(path.join(data, 'agents'));
+await fs.writeFile(path.join(data, 'agents', 'checker.md'), '---\nname: checker\ndescription: 회의록을 확인한다\nmodel: qwen-test\n---\n회의록만 본다.');
 if (shots) await fs.mkdir(shots, { recursive: true });
 
 const ANSWER = `국내 출장의 숙박비는 **1박 12만 원**까지 지급됩니다.
@@ -52,7 +54,7 @@ const llm = await fakeLlm((b) => {
     return { calls: [['list_files', {}]] };
   }
   if (asked.includes('나눠서')) {
-    return last.role === 'tool' ? { text: '두 가지를 모두 조사했습니다.' } : { calls: [['run_agent', { description: '규정 조사', prompt: '규정 폴더를 조사하라' }], ['run_agent', { description: '회의록 조사', prompt: '회의록을 조사하라' }]] };
+    return last.role === 'tool' ? { text: '두 가지를 모두 조사했습니다.' } : { calls: [['run_agent', { description: '규정 조사', prompt: '규정 폴더를 조사하라' }], ['run_agent', { description: '회의록 조사', prompt: '회의록을 조사하라', agent: 'checker' }]] };
   }
   if (asked.includes('형식별')) {
     // 포장된 앱에서도 PDF(pdfjs)·xlsx 를 읽는지 본다
@@ -350,6 +352,7 @@ try {
   await js(`document.getElementById('skill-list').scrollIntoView()`);
   await shot('18-스킬목록');
   assert.match(await js(`document.getElementById('skill-list').innerText`), /\/trip-report[\s\S]*출장 보고서를 회사 양식으로/);
+  assert.match(await js(`document.getElementById('agent-list').innerText`), /checker[\s\S]*모델 qwen-test · 앱/);
   await click('#mcp-close');
   await click('#new-chat');
   await type('input', '/tr');
@@ -372,7 +375,8 @@ try {
   await click('#submit');
   await until(`document.getElementById('status').textContent === '다 했습니다'`, '하위 에이전트 답변 끝');
   const subRows = await js(`[...document.querySelectorAll('#log details:not(.think)')].map((d) => d.querySelector('.what').textContent + ':' + d.querySelector('.got').textContent)`);
-  assert.deepEqual(subRows, ['하위 작업: 규정 조사:도구 1회', '하위 작업: 회의록 조사:도구 1회']);
+  assert.equal(subRows[0], '하위 작업: 규정 조사:도구 1회');
+  assert.match(subRows[1], /^하위 작업: 회의록 조사 \(checker\):도구 1회 · qwen-test$/, '에이전트 정의의 model 로 등록된 연결을 찾는다');
   await js(`document.querySelector('#log details:not(.think)').open = true`);
   assert.match(await js(`document.querySelector('#log details pre').textContent`), /한 일:\n- 폴더 보기: 맨 위 \(\d+개\)[\s\S]*결과:\n조사 결과: 규정 폴더를/);
   await shot('21-하위에이전트');

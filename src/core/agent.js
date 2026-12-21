@@ -124,7 +124,7 @@ function validJson(s) {
  * hook(event, payload, target) → runHooks 의 결과. PreToolUse, PostToolUse(Failure), Stop 을 여기서 부른다.
  * 돌려주는 값: { status: 'done' | 'stopped' | 'limit' | 'bad-tools' | 'hook-stop', usage, reason? }
  */
-export async function runAgent({ client, caps = {}, history, root, contextTokens = 32_768, maxToolCalls = 20, signal, on = () => {}, external = null, approve = async () => 'deny', hook = null, modes = {}, fetch = undefined, instructions = '', memoryText = '', memory = null, skills = [], agents = null, allow = null, role = '', stopEvent = 'Stop', saveSub = null }) {
+export async function runAgent({ client, caps = {}, history, root, contextTokens = 32_768, maxToolCalls = 20, signal, on = () => {}, external = null, approve = async () => 'deny', hook = null, modes = {}, fetch = undefined, instructions = '', memoryText = '', memory = null, skills = [], agents = null, allow = null, role = '', stopEvent = 'Stop', saveSub = null, models = null }) {
   const toolsOk = caps.tools !== false;
   const extra = toolsOk && external?.defs.length ? external : null;
   const callable = skills.filter((s) => s.enabled && s.model);
@@ -183,13 +183,24 @@ export async function runAgent({ client, caps = {}, history, root, contextTokens
     await runHook('SubagentStart', ids, agentType);
     const sub = [{ role: 'user', content: args.prompt }];
     const steps = [];
+    // 에이전트 정의에 model 이 있으면 그 이름의 LLM 연결을 쓴다. 없으면 맡긴 쪽과 같은 모델로 하고 결과에 알린다
+    let llm = { client, caps, contextTokens };
+    let modelNote = '';
+    let modelName = '';
+    if (type?.model) {
+      const found = models ? await models(type.model) : null;
+      if (found) {
+        llm = { client: found.client, caps: found.caps || {}, contextTokens: found.contextTokens || contextTokens };
+        modelName = found.name || type.model;
+      } else modelNote = `\n[에이전트 정의의 모델 "${type.model}"을(를) 등록된 LLM 연결에서 찾지 못해 같은 모델로 진행했습니다.]`;
+    }
     // 일하는 동안 기록 파일을 고쳐 둔다. PixelCrew 는 최근에 고쳐진 하위 에이전트 파일 수로 일하는 수를 센다
-    const save = () => saveSub?.(agentId, { description: args.description, agent: agentType, messages: sub });
+    const save = () => saveSub?.(agentId, { description: args.description, agent: agentType, model: modelName || undefined, messages: sub });
     save();
     let r;
     try {
       r = await runAgent({
-        client, caps, history: sub, root, contextTokens, maxToolCalls: SUB_TOOL_CALLS, signal, fetch, skills, instructions, memoryText,
+        client: llm.client, caps: llm.caps, history: sub, root, contextTokens: llm.contextTokens, maxToolCalls: SUB_TOOL_CALLS, signal, fetch, skills, instructions, memoryText,
         external, modes, allow: type?.tools || null, agents: null, memory: null,
         role: `당신은 다른 에이전트가 맡긴 일을 하는 하위 에이전트("${args.description}")입니다. 사용자와 직접 대화하지 않습니다. 맡은 일만 하고, 마지막 답에 찾은 내용과 근거(파일 이름, 위치)를 빠짐없이 정리합니다. 찾지 못한 것은 찾지 못했다고 적습니다.${type ? `\n\n[에이전트 역할: ${type.name}]\n${type.prompt}` : ''}`,
         stopEvent: 'SubagentStop',
@@ -217,7 +228,7 @@ export async function runAgent({ client, caps = {}, history, root, contextTokens
     const answer = sub.filter((m) => m.role === 'assistant' && m.content).at(-1)?.content?.trim() || '';
     const done = r.status === 'done' || r.status === 'limit';
     const note = { limit: '\n[하위 에이전트가 도구 호출 한도에 닿아 여기까지 확인했습니다.]', stopped: '사용자가 작업을 멈췄습니다.', 'bad-tools': '\n[하위 에이전트가 도구를 잘못 호출해 끝내지 못했습니다.]', 'hook-stop': `\n[훅이 하위 에이전트를 멈췄습니다: ${r.reason}]` }[r.status] || '';
-    return { text: (answer || '(하위 에이전트가 답을 내지 못했습니다.)') + note, ok: done && Boolean(answer), summary: `도구 ${steps.length}회${done ? '' : ' · 중단'}`, steps, agentId };
+    return { text: (answer || '(하위 에이전트가 답을 내지 못했습니다.)') + note + modelNote, ok: done && Boolean(answer), summary: `도구 ${steps.length}회${modelName ? ` · ${modelName}` : ''}${done ? '' : ' · 중단'}`, steps, agentId };
   }
 
   /** 도구 하나: 입력 확인 → PreToolUse 훅 → 승인 → 실행 → PostToolUse 훅 */

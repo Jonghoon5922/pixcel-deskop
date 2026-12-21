@@ -305,3 +305,10 @@ export async function probe(client, signal) {
   if (caps.tools) caps.toolNote = '';
   return caps;
 }
+
+/** 에이전트 정의의 model 을 등록된 LLM 연결에서 찾는다: 표시 이름, 모델명, 모델명의 마지막 부분 순서로 맞춘다(대소문자 무시) */
+export function findProfile(profiles, name) {
+  const n = String(name || '').trim().toLowerCase();
+  if (!n) return null;
+  return profiles.find((p) => p.name.toLowerCase() === n) || profiles.find((p) => p.model.toLowerCase() === n) || profiles.find((p) => p.model.toLowerCase().split('/').pop() === n) || null;
+}

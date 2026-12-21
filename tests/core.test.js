@@ -8,7 +8,7 @@ import { fakeLlm } from './fake-llm.js';
 import { makeFixtures } from './fixtures.js';
 import * as docs from './doc-fixtures.js';
 import { fakeHttpMcp } from './fake-mcp-http.js';
-import { LlmClient, ThinkSplitter, normalizeBaseUrl, probe } from '../src/core/llm.js';
+import { LlmClient, ThinkSplitter, findProfile, normalizeBaseUrl, probe } from '../src/core/llm.js';
 import http from 'node:http';
 import { runTool, parseCall, isSecret, htmlToText, builtinDefs } from '../src/core/tools.js';
 import { runAgent, buildMessages } from '../src/core/agent.js';
@@ -803,6 +803,58 @@ test('하위 에이전트에게 일을 나눠 동시에 맡기고, 결과를 호
   assert.equal(ev.filter((e) => e.tool_name === 'Agent').length, 3);
   // 동시에 시작하므로 기록 순서는 정해져 있지 않다
   assert.deepEqual(ev.find((e) => e.tool_name === 'Agent' && e.tool_input.description === '규정 조사').tool_input, { description: '규정 조사', prompt: '숙박비 한도를 찾아라', subagent_type: 'reader' });
+});
+
+test('에이전트 정의의 model 로 다른 LLM 연결을 쓰고, 못 찾으면 같은 모델로 진행한다', async () => {
+  const adir = path.join(base, 'agents-model');
+  await fs.mkdir(adir, { recursive: true });
+  await fs.writeFile(path.join(adir, 'small.md'), '---\nname: small\ndescription: 작은 모델\nmodel: tiny\n---\n짧게 답한다.');
+  await fs.writeFile(path.join(adir, 'ghost.md'), '---\nname: ghost\ndescription: 없는 모델\nmodel: nowhere\n---\n.');
+  await fs.writeFile(path.join(adir, 'same.md'), '---\nname: same\ndescription: 같은 모델\nmodel: inherit\n---\n.');
+  const agents = await scanAgents([{ dir: adir, source: '앱' }]);
+  assert.deepEqual(agents.map((a) => [a.name, a.model]).sort(), [['ghost', 'nowhere'], ['same', null], ['small', 'tiny']]);
+
+  const profiles = [{ name: '5090', model: 'Qwen/Qwen3-30B' }, { name: '작은 것', model: 'org/tiny' }];
+  assert.equal(findProfile(profiles, '5090').model, 'Qwen/Qwen3-30B');
+  assert.equal(findProfile(profiles, 'qwen/qwen3-30b').name, '5090');
+  assert.equal(findProfile(profiles, 'TINY').name, '작은 것');
+  assert.equal(findProfile(profiles, 'nowhere'), null);
+  assert.equal(findProfile(profiles, ''), null);
+
+  const small = await fakeLlm(() => ({ text: '작은 모델의 답' }));
+  try {
+    const asked = [];
+    await withLlm((b) => {
+      if (b.messages[0].content.includes('하위 에이전트("')) return { text: '큰 모델의 답' };
+      if (b.messages.some((m) => m.role === 'tool')) return { text: '끝' };
+      return { calls: [['run_agent', { description: '작게', prompt: 'a', agent: 'small' }], ['run_agent', { description: '유령', prompt: 'b', agent: 'ghost' }]] };
+    }, async (llm, client) => {
+      const history = ask('나눠서 해 줘');
+      const saved = {};
+      const r = await runAgent({
+        client, caps: CAPS, history, root, agents,
+        saveSub: (id, data) => { saved[data.description] = data.model; },
+        models: async (name) => {
+          asked.push(name);
+          const p = findProfile(profiles, name);
+          return p && { client: new LlmClient({ baseUrl: small.url, model: p.model, idleMs: 3000 }), caps: {}, name: p.name };
+        },
+      });
+      assert.equal(r.status, 'done');
+      const tools = history.filter((m) => m.role === 'tool');
+      assert.equal(tools[0].content, '작은 모델의 답');
+      assert.equal(tools[0]._summary, '도구 0회 · 작은 것');
+      assert.match(tools[1].content, /^큰 모델의 답\n\[에이전트 정의의 모델 "nowhere"을\(를\) 등록된 LLM 연결에서 찾지 못해/);
+      assert.equal(tools[1]._summary, '도구 0회');
+      assert.deepEqual(saved, { '작게': '작은 것', '유령': undefined });
+      assert.equal(small.requests.length, 1, '하위 에이전트는 지정한 모델 서버로 보낸다');
+      assert.equal(small.requests[0].body.model, 'org/tiny');
+      assert.ok(llm.requests.every((q) => q.body.model === 'qwen-test'));
+    });
+    assert.deepEqual(asked.sort(), ['nowhere', 'tiny']);
+  } finally {
+    await small.close();
+  }
 });
 
 test('HTTP 훅은 이벤트를 POST 로 보내고 응답 JSON 을 읽으며, async 훅은 기다리지 않는다', async () => {

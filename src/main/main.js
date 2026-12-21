@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Store } from './store.js';
-import { LlmClient, isLoopback, normalizeBaseUrl, probe } from '../core/llm.js';
+import { LlmClient, findProfile, isLoopback, normalizeBaseUrl, probe } from '../core/llm.js';
 import { runAgent } from '../core/agent.js';
 import { McpServer, McpError, commandLine, parseConfig, toolset } from '../core/mcp.js';
 import { EVENTS, HookConfigError, parseHooks, runHooks } from '../core/hooks.js';
@@ -217,6 +217,12 @@ function skillDirs(folder) {
 }
 const skillsFor = (folder) => scanSkills(skillDirs(folder), { off: store.settings.skillsOff });
 
+async function modelFor(name) {
+  const p = findProfile(store.settings.profiles, name);
+  if (!p) return null;
+  return { client: clientFor(p, await decryptKey(p)), caps: p.caps || {}, contextTokens: p.contextTokens, name: p.name };
+}
+
 // 하위 에이전트 종류: 앱의 agents 폴더와 열린 폴더의 .claude/agents (Claude Code 개인 스킬을 켰으면 ~/.claude/agents 도)
 const appAgentsDir = () => path.join(app.getPath('userData'), 'agents');
 function agentsFor(folder) {
@@ -375,6 +381,7 @@ async function runChat(chat, profile, isNew) {
       memory: memoryOn() ? memory : null,
       skills,
       agents: modeOf('run_agent', store.settings.builtin) === 'off' ? null : await agentsFor(chat.folder),
+      models: modelFor,
       saveSub: (agentId, data) => {
         if (chats.get(chat.id) === chat) store.saveSub(chat.id, agentId, data);
       },

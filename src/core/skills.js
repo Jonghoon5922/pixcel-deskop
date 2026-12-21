@@ -179,7 +179,9 @@ export async function scanAgents(dirs) {
       if (!NAME.test(name) || seen.has(name) || !body) continue;
       seen.add(name);
       const tools = typeof meta.tools === 'string' && meta.tools.trim() ? meta.tools.split(/[,\s]+/).filter(Boolean) : null;
-      out.push({ name, description: String(meta.description || '').replace(/\s+/g, ' ').trim().slice(0, 1024), tools, prompt: body, source, file: path.join(dir, n) });
+      // model: 등록한 LLM 연결의 표시 이름이나 모델명. inherit 이나 빈 값이면 맡긴 쪽과 같은 모델
+      const model = typeof meta.model === 'string' && meta.model.trim() && meta.model.trim().toLowerCase() !== 'inherit' ? meta.model.trim() : null;
+      out.push({ name, description: String(meta.description || '').replace(/\s+/g, ' ').trim().slice(0, 1024), tools, model, prompt: body, source, file: path.join(dir, n) });
     }
   }
   return out;
