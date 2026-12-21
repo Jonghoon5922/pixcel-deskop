@@ -219,3 +219,12 @@ PixelCrew는 훅으로 상태(일하는 중, 승인 대기, 끝남)와 도구 �
 | Ollama, SGLang, llama.cpp, LM Studio | 아직 확인하지 않음 |
 
 MCP 서버는 가짜 서버(`tests/fake-mcp.js`), 공식 파일 서버(`npx @modelcontextprotocol/server-filesystem`), 토큰빌(`tokenbill-mcp`)에 연결해 도구 목록을 받았다. 토큰빌은 `list_tasks`를 실제로 호출했다(2026-12-21). 실제 vLLM 모델이 MCP 도구를 고르는 것도 확인했다(가짜 MCP 서버의 echo).
+
+## 라이선스
+
+[MIT](LICENSE). 다만 아래 파일은 MIT가 아니라 각자의 조건을 따른다.
+
+| 파일 | 조건 |
+|---|---|
+| `src/ui/fonts/Galmuri11-Bold.woff2` | Galmuri 글꼴, SIL Open Font License 1.1 (`src/ui/fonts/Galmuri-LICENSE.txt`) |
+| `src/ui/crew-art.js`와 이 그림으로 만든 아이콘(`src/main/icon.png`, `build/icon.*`) | PixelCrew의 캐릭터 그림이다. MIT로 다시 배포할 권리를 주지 않는다 |

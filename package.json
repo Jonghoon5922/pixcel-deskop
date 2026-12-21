@@ -27,6 +27,7 @@
     "electron-builder": "^26.18.0"
   },
   "author": "Jonghoon5922",
+  "license": "MIT",
   "build": {
     "appId": "local.pixel-desktop",
     "productName": "PixelDesktop",
