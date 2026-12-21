@@ -625,6 +625,7 @@ function createWindow() {
     minWidth: 720,
     minHeight: 520,
     title: '픽셀 데스크탑',
+    icon: path.join(HERE, 'icon.png'),
     backgroundColor: '#e9edf2',
     show: false,
     webPreferences: { preload: path.join(HERE, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },

@@ -22,24 +22,33 @@
 
 ## 설치와 실행
 
-아직 설치 파일이 없으므로 소스를 받아 실행한다. 저장소가 비공개라서 저장소 주인이 GitHub에서 협업자로 초대해야 받을 수 있다.
+### 설치 파일로 설치 (권장)
+
+Node.js나 Git 없이 설치한다.
+
+1. GitHub 저장소의 **Releases**에서 `PixelDesktop-Setup-<버전>.exe`를 받는다. 저장소가 비공개라서 저장소 주인이 GitHub에서 협업자로 초대한 계정으로 로그인해야 보인다.
+2. 받은 파일을 실행한다. 묻는 것 없이 사용자 폴더(`%LOCALAPPDATA%\Programs\pixel-desktop`)에 설치되고 앱이 뜬다. 관리자 권한은 필요 없다.
+3. 다음부터는 시작 메뉴나 바탕 화면의 **픽셀 데스크탑**으로 켠다.
+
+서명하지 않은 파일이라 처음에 Windows SmartScreen이 "Windows의 PC 보호" 창을 띄울 수 있다. **추가 정보 → 실행**을 누른다.
+
+- **새 버전:** 새 설치 파일을 받아 그대로 실행한다. 설정과 대화는 그대로 남는다.
+- **제거:** Windows 설정의 **앱 → 설치된 앱**에서 PixelDesktop을 제거한다. 설정과 대화(`%APPDATA%\PixelDesktop`)는 남으므로, 완전히 지우려면 이 폴더도 지운다.
+
+### 소스로 실행 (개발용)
 
 1. [Node.js](https://nodejs.org) 22.13 이상(LTS 권장)과 [Git](https://git-scm.com)을 설치한다.
-2. PowerShell에서 받고 설치한다.
+2. PowerShell에서 받고 실행한다.
 
    ```powershell
    git clone https://github.com/Jonghoon5922/pixcel-deskop.git
    cd pixcel-deskop
    npm install
-   ```
-3. 실행한다. 다음부터는 이 폴더에서 이 명령만 치면 된다.
-
-   ```powershell
    npm start
    ```
-4. 새 버전을 받을 때는 `git pull` 뒤에 `npm install`을 한 번 더 하고 `npm start`로 켠다.
+3. 새 버전은 `git pull` 뒤에 `npm install`을 한 번 더 하고 `npm start`로 켠다.
 
-`npm install`이 Electron(약 100MB)을 받으므로 처음에는 몇 분 걸린다. 회사망에서 Electron을 받지 못하면 프록시 설정(`npm config set proxy …`)을 확인한다.
+`npm install`이 Electron(약 100MB)을 받으므로 처음에는 몇 분 걸린다.
 
 ## 처음 연결하기
 

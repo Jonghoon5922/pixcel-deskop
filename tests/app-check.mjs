@@ -1,4 +1,5 @@
 // 실제 앱을 띄워 가짜 LLM 서버로 처음부터 끝까지 써 본다: node tests/app-check.mjs [화면을 저장할 폴더]
+// 포장된 앱 점검: PIXEL_APP_EXE=dist/win-unpacked/PixelDesktop.exe node tests/app-check.mjs
 // 임시 폴더만 쓰므로 실제 설정과 대화는 건드리지 않는다.
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
@@ -52,6 +53,11 @@ const llm = await fakeLlm((b) => {
   if (asked.includes('나눠서')) {
     return last.role === 'tool' ? { text: '두 가지를 모두 조사했습니다.' } : { calls: [['run_agent', { description: '규정 조사', prompt: '규정 폴더를 조사하라' }], ['run_agent', { description: '회의록 조사', prompt: '회의록을 조사하라' }]] };
   }
+  if (asked.includes('형식별')) {
+    // 포장된 앱에서도 PDF(pdfjs)·xlsx 를 읽는지 본다
+    if (last.role === 'tool') return { text: b.messages.filter((m) => m.role === 'tool').map((m) => m.content).join('\n---\n') };
+    return { calls: [['read_document', { path: '규정/travel-policy.pdf' }], ['read_document', { path: '규정/출장 내역.xlsx' }]] };
+  }
   if (asked.startsWith('/trip-report')) return { text: '양식대로 정리했습니다.' };
   if (asked.includes('기억해')) return last.role === 'tool' ? { text: '기억해 두겠습니다.' } : { calls: [['save_memory', { text: '사용자는 총무팀 소속' }]] };
   if (asked.includes('모델 목록')) {
@@ -74,7 +80,9 @@ const llm = await fakeLlm((b) => {
   return { text: ANSWER };
 }, { delay: 15 });
 
-const app = spawn(electron, ['.', `--remote-debugging-port=${PORT}`], { env: { ...process.env, PIXEL_DESKTOP_DATA: data }, stdio: ['ignore', 'pipe', 'pipe'] });
+// PIXEL_APP_EXE 에 포장된 exe(dist/win-unpacked/PixelDesktop.exe)를 주면 그 앱을 점검한다
+const exe = process.env.PIXEL_APP_EXE;
+const app = spawn(exe || electron, [...(exe ? [] : ['.']), `--remote-debugging-port=${PORT}`], { env: { ...process.env, PIXEL_DESKTOP_DATA: data }, stdio: ['ignore', 'pipe', 'pipe'] });
 let output = '';
 app.stdout.on('data', (d) => { output += d; });
 app.stderr.on('data', (d) => { output += d; });
@@ -363,6 +371,14 @@ try {
   await shot('21-하위에이전트');
   const subChat = (await fs.readdir(path.join(data, 'conversations'), { withFileTypes: true })).find((d) => d.isDirectory());
   assert.equal((await fs.readdir(path.join(data, 'conversations', subChat.name, 'subagents'))).length, 2, '하위 에이전트 대화를 따로 저장한다');
+
+  // 문서 형식: PDF 와 xlsx 를 실제로 읽는다(포장된 앱에서 라이브러리 경로가 깨지지 않았는지)
+  await click('#new-chat');
+  await type('input', '형식별로 읽어 줘');
+  await click('#submit');
+  await until(`document.getElementById('status').textContent === '다 했습니다'`, '문서 형식 답변 끝');
+  assert.equal(await js(`document.querySelectorAll('#log .fail').length`), 0, 'PDF·xlsx 읽기 실패');
+  assert.match(await js(`document.getElementById('log').innerText`), /Lodging limit is 120 USD/);
 
   await cdp('Emulation.setDeviceMetricsOverride', { width: 720, height: 520, deviceScaleFactor: 1, mobile: false });
   await sleep(200);

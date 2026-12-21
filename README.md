@@ -2,7 +2,7 @@
 
 LLM을 골라 쓰는 개인용 데스크톱 에이전트다. 이미 실행 중인 모델(vLLM, Ollama 등)이나 업체 API를 등록하면, 사용자가 연 폴더의 문서를 찾아 읽고, 승인을 받아 파일을 만들거나 고치고 명령을 실행한다. 쓰는 법은 [docs/guide.md](docs/guide.md)에, 설계는 [SPEC.md](SPEC.md)에 있다.
 
-Node.js 22.13 이상과 Git이 필요하다. 아직 설치 파일이 없으므로 소스를 받아 실행한다(자세한 순서는 [가이드의 설치와 실행](docs/guide.md#설치와-실행)).
+쓰는 사람은 GitHub Releases의 설치 파일(`PixelDesktop-Setup-<버전>.exe`)로 설치한다([가이드의 설치와 실행](docs/guide.md#설치와-실행)). 소스로 실행하려면 Node.js 22.13 이상과 Git이 필요하다.
 
 ```bash
 git clone https://github.com/Jonghoon5922/pixcel-deskop.git
@@ -13,6 +13,18 @@ npm test         # 핵심부 테스트
 node tests/app-check.mjs [화면을 저장할 폴더]   # 실제 앱을 가짜 LLM 서버로 점검
 npx electron tests/live-check.mjs [시나리오]    # 앱에 등록한 실제 LLM으로 점검(설정은 읽기만 한다)
 ```
+
+## 설치 파일 만들기
+
+```bash
+npm run dist     # 아이콘을 만들고 dist/PixelDesktop-Setup-<버전>.exe 를 만든다
+PIXEL_APP_EXE=dist/win-unpacked/PixelDesktop.exe node tests/app-check.mjs   # 포장된 앱을 점검
+```
+
+- electron-builder의 NSIS 원클릭 설치 파일이다. 사용자 폴더(`%LOCALAPPDATA%\Programs\pixel-desktop`)에 관리자 권한 없이 설치하고, 시작 메뉴와 바탕 화면에 **픽셀 데스크탑** 바로 가기를 만든다. 설정과 대화는 소스 실행과 같은 `%APPDATA%\PixelDesktop`을 쓰고, 제거해도 남는다.
+- 아이콘(`build/icon.ico`, 창 아이콘 `src/main/icon.png`)은 `scripts/make-icon.js`가 크루 그림에서 만든다. PixelCrew 아이콘과 구분되게 작업복을 파란색으로 칠한다.
+- 코드 서명은 하지 않는다. 처음 실행할 때 SmartScreen 경고가 뜰 수 있다.
+- 버전은 `package.json`의 `version`을 올린 뒤 만들고, GitHub Releases에 `v<버전>` 태그로 올린다.
 
 ## vLLM 서버 준비
 

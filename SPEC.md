@@ -165,6 +165,7 @@ vLLM, Ollama, SGLang, llama.cpp, LM Studio와 OpenAI 호환 업체 API를 지원
 > 2026-12-21: 스킬(SKILL.md, 앱·폴더·Claude Code 개인 스킬, `use_skill`, `/이름` 직접 부르기)을 만들었다. 사용자의 Claude Code 스킬 9개가 그대로 읽히는 것을 확인했다. 다음은 서브에이전트다.
 > 2026-12-21: 하위 에이전트(`run_agent`, 동시 4개, 에이전트 종류 .md, `SubagentStart`·`SubagentStop` 훅, 대화 따로 저장)를 만들었다. 정한 다섯 단계를 모두 마쳤다. 실제 vLLM(muse-glimmer-1.5-30b)으로 문서 읽기, 파일 고치기, MCP, 기억, 하위 에이전트, 스킬을 확인했다.
 > 2026-12-21: PixelCrew 연동 1차(상태 표시)를 만들었다. 픽셀 데스크탑에 HTTP 훅과 async 훅을 더했고, PixelCrew에 어댑터와 커넥터를 더했다. `tests/pixelcrew-check.mjs`로 커넥터 연결부터 SessionEnd까지 확인했다. 캐릭터의 검색 동작과 돌아다니는 위젯은 PixelCrew 쪽 일로 남는다.
+> 2026-12-21: 5단계 중 설치 파일을 먼저 만들었다(electron-builder NSIS 원클릭, 사용자 폴더 설치, GitHub Releases로 배포). 포장된 앱으로 앱 점검 전체와 PDF·xlsx 읽기, 설치·실행·제거를 확인했다. Anthropic 어댑터와 첫 실행 안내는 남았다.
 
 | 단계 | 만드는 것 | 완료 기준 |
 |---|---|---|
