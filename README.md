@@ -208,6 +208,7 @@ PixelCrew는 훅으로 상태(일하는 중, 승인 대기, 끝남)와 도구 �
 | `src/ui/` | 채팅 화면. `crew-art.js`와 글꼴은 PixelCrew에서 복사했다 |
 
 - 설정과 대화는 `%APPDATA%\PixelDesktop`에 저장한다. API 키는 암호화하지만 대화는 암호화하지 않는다.
+- API 키와 MCP 환경 변수는 Electron `safeStorage`의 비동기 API(Windows는 DPAPI)로 암호화한다. 예전 판이 동기 API로 암호화한 값도 그대로 풀리고, 운영체제가 다시 암호화하라고 하면 새로 암호화해 저장한다. 암호화된 값은 그 PC의 그 Windows 계정에서만 풀린다.
 - 읽을 수 있는 형식은 텍스트, PDF, docx, xlsx다. 스캔한 PDF와 hwp, pptx는 읽지 못한다.
 
 ## 서빙 프로그램 확인 상태

@@ -29,7 +29,7 @@ async function main() {
 
 const settings = JSON.parse(await fs.readFile(path.join(REAL, 'settings.json'), 'utf8'));
 const profile = settings.profiles.find((p) => p.id === settings.activeProfile) || settings.profiles[0];
-const apiKey = profile.keyEnc ? safeStorage.decryptString(Buffer.from(profile.keyEnc, 'base64')) : '';
+const apiKey = profile.keyEnc ? (await safeStorage.decryptStringAsync(Buffer.from(profile.keyEnc, 'base64'))).result : '';
 const client = new LlmClient({ baseUrl: profile.baseUrl, model: profile.model, apiKey });
 console.log(`모델: ${profile.name} (${profile.model}) · 문맥 ${profile.contextTokens}`);
 

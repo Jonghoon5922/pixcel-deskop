@@ -39,17 +39,39 @@ const activeProfile = () => store.settings.profiles.find((p) => p.id === store.s
 /** 화면에는 키를 넘기지 않고 있는지만 알린다 */
 const publicProfile = ({ keyEnc, ...p }) => ({ ...p, hasKey: Boolean(keyEnc), local: isLoopback(p.baseUrl), plain: p.baseUrl.startsWith('http:') && !isLoopback(p.baseUrl) });
 
-function decryptKey(p) {
+// ---------- 암호화 (safeStorage 비동기 API, Windows 는 DPAPI) ----------
+// 예전 판이 동기 API 로 암호화한 값도 그대로 풀린다. 풀 때 다시 암호화하라고 하면(키가 바뀜) 새로 암호화해 저장한다.
+
+async function seal(text, what) {
+  if (!(await safeStorage.isAsyncEncryptionAvailable())) throw new Error(`이 PC에서 암호화를 쓸 수 없어 ${what}을(를) 저장하지 않았습니다.`);
+  return (await safeStorage.encryptStringAsync(text)).toString('base64');
+}
+
+/** 암호문을 푼다. 다시 암호화해야 하면 resave(새 암호문)를 부른다 */
+async function unseal(b64, resave) {
+  const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(Buffer.from(b64, 'base64'));
+  if (shouldReEncrypt) {
+    try {
+      resave((await safeStorage.encryptStringAsync(result)).toString('base64'));
+      store.saveSettings();
+    } catch {
+      // 다시 암호화하지 못해도 이번에 푼 값은 쓴다
+    }
+  }
+  return result;
+}
+
+async function decryptKey(p) {
   if (!p?.keyEnc) return '';
   try {
-    return safeStorage.decryptString(Buffer.from(p.keyEnc, 'base64'));
+    return await unseal(p.keyEnc, (v) => { p.keyEnc = v; });
   } catch {
     throw new Error('저장된 API 키를 풀 수 없습니다. 설정에서 키를 다시 넣어 주세요.');
   }
 }
 
 /** 입력한 키가 없으면 저장된 키를 쓴다. 단, 서버가 바뀌면 다른 곳으로 키가 나가지 않도록 쓰지 않는다 */
-function keyFor(draft) {
+async function keyFor(draft) {
   if (draft.apiKey) return String(draft.apiKey).trim();
   const old = store.settings.profiles.find((p) => p.id === draft.id);
   if (!old?.keyEnc || draft.clearKey) return '';
@@ -66,15 +88,14 @@ const clientFor = (p, apiKey, idleMs) => new LlmClient({ baseUrl: p.baseUrl, mod
 const mcpConfigs = () => store.settings.mcp;
 
 /** 환경 변수에는 토큰이 들어가는 경우가 많아 키와 같이 암호화해 둔다 */
-function encryptEnv(env) {
+async function encryptEnv(env) {
   if (!Object.keys(env).length) return undefined;
-  if (!safeStorage.isEncryptionAvailable()) throw new Error('이 PC에서 암호화를 쓸 수 없어 환경 변수가 있는 서버를 저장하지 않았습니다.');
-  return safeStorage.encryptString(JSON.stringify(env)).toString('base64');
+  return seal(JSON.stringify(env), '환경 변수가 있는 서버');
 }
-function decryptEnv(c) {
+async function decryptEnv(c) {
   if (!c.envEnc) return {};
   try {
-    return JSON.parse(safeStorage.decryptString(Buffer.from(c.envEnc, 'base64')));
+    return JSON.parse(await unseal(c.envEnc, (v) => { c.envEnc = v; }));
   } catch {
     throw new McpError('저장된 환경 변수를 풀 수 없습니다. 이 서버를 지우고 다시 등록해 주세요.');
   }
@@ -82,11 +103,11 @@ function decryptEnv(c) {
 
 const mcpNotify = () => send('mcp', mcpState());
 
-function startServer(c) {
+async function startServer(c) {
   let s = servers.get(c.id);
   let env;
   try {
-    env = decryptEnv(c);
+    env = await decryptEnv(c);
   } catch (e) {
     s ||= new McpServer({ id: c.id, name: c.name, command: c.command, args: c.args, env: {} }, mcpNotify);
     servers.set(c.id, s);
@@ -328,7 +349,7 @@ async function runChat(chat, profile, isNew) {
       emit({ type: 'skill', name: picked.name });
     }
     const r = await runAgent({
-      client: clientFor(profile, decryptKey(profile)),
+      client: clientFor(profile, await decryptKey(profile)),
       caps: profile.caps || {},
       history: chat.messages,
       root: chat.folder,
@@ -389,22 +410,22 @@ function registerIpc() {
     return installUpdate(shutdown);
   });
 
-  handle('models', (draft) => clientFor({ ...draft, model: '' }, keyFor(draft), 15_000).listModels());
+  handle('models', async (draft) => clientFor({ ...draft, model: '' }, await keyFor(draft), 15_000).listModels());
 
   handle('probe', async (draft) => {
-    const client = clientFor(draft, keyFor(draft), 120_000);
+    const client = clientFor(draft, await keyFor(draft), 120_000);
     if (!client.model) throw new Error('모델명을 넣어 주세요.');
     return probe(client);
   });
 
-  handle('save-profile', (draft) => {
+  handle('save-profile', async (draft) => {
     const baseUrl = normalizeBaseUrl(draft.baseUrl);
     const model = String(draft.model || '').trim();
     if (!model) throw new Error('모델명을 넣어 주세요.');
     const contextTokens = Math.round(Number(draft.contextTokens) || 32_768);
     if (contextTokens < 4096 || contextTokens > 2_000_000) throw new Error('문맥 길이는 4,096 이상이어야 합니다.');
-    const apiKey = keyFor(draft);
-    if (apiKey && !safeStorage.isEncryptionAvailable()) throw new Error('이 PC에서 키 암호화를 쓸 수 없어 저장하지 않았습니다.');
+    const apiKey = await keyFor(draft);
+    const keyEnc = apiKey ? await seal(apiKey, '키') : undefined;
     const id = store.settings.profiles.some((p) => p.id === draft.id) ? draft.id : randomUUID();
     const profile = {
       id,
@@ -412,7 +433,7 @@ function registerIpc() {
       baseUrl,
       model,
       contextTokens,
-      keyEnc: apiKey ? safeStorage.encryptString(apiKey).toString('base64') : undefined,
+      keyEnc,
       caps: draft.caps || null,
     };
     const list = store.settings.profiles.filter((p) => p.id !== id);
@@ -571,30 +592,30 @@ function registerIpc() {
   // 등록하기 전에 실행될 명령을 보여 주기 위해 읽기만 한다
   handle('mcp-preview', (text) => parseConfig(text).map((e) => ({ name: e.name, command: commandLine(e), envKeys: Object.keys(e.env), replaces: mcpConfigs().some((c) => c.name === e.name) })));
 
-  handle('mcp-add', (text) => {
+  handle('mcp-add', async (text) => {
     for (const e of parseConfig(text)) {
       const old = mcpConfigs().find((c) => c.name === e.name);
-      const c = { id: old?.id || randomUUID(), name: e.name, command: e.command, args: e.args, envEnc: encryptEnv(e.env), envKeys: Object.keys(e.env), enabled: true, tools: old?.tools || {} };
+      const c = { id: old?.id || randomUUID(), name: e.name, command: e.command, args: e.args, envEnc: await encryptEnv(e.env), envKeys: Object.keys(e.env), enabled: true, tools: old?.tools || {} };
       store.settings.mcp = [...mcpConfigs().filter((x) => x.id !== c.id), c];
       store.saveSettings();
-      startServer(c);
+      await startServer(c);
     }
     return mcpState();
   });
 
-  handle('mcp-enable', ({ id, enabled }) => {
+  handle('mcp-enable', async ({ id, enabled }) => {
     const c = mcpConfigs().find((x) => x.id === id);
     if (!c) return mcpState();
     c.enabled = Boolean(enabled);
     store.saveSettings();
-    if (c.enabled) startServer(c);
+    if (c.enabled) await startServer(c);
     else servers.get(id)?.stop();
     return mcpState();
   });
 
-  handle('mcp-restart', (id) => {
+  handle('mcp-restart', async (id) => {
     const c = mcpConfigs().find((x) => x.id === id);
-    if (c?.enabled) startServer(c);
+    if (c?.enabled) await startServer(c);
     return mcpState();
   });
 
