@@ -1,0 +1,180 @@
+// 실제 앱을 띄워 가짜 LLM 서버로 처음부터 끝까지 써 본다: node tests/app-check.mjs [화면을 저장할 폴더]
+// 임시 폴더만 쓰므로 실제 설정과 대화는 건드리지 않는다.
+import { spawn } from 'node:child_process';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import electron from 'electron';
+import { fakeLlm } from './fake-llm.js';
+import { makeFixtures } from './fixtures.js';
+
+const shots = process.argv[2];
+const PORT = 9337;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const base = await fs.mkdtemp(path.join(os.tmpdir(), 'pixel-app-'));
+const data = path.join(base, 'data');
+const work = path.join(base, '총무팀 문서');
+await makeFixtures(work);
+await fs.mkdir(data);
+await fs.writeFile(path.join(data, 'settings.json'), JSON.stringify({ lastFolder: work }));
+if (shots) await fs.mkdir(shots, { recursive: true });
+
+const ANSWER = `국내 출장의 숙박비는 **1박 12만 원**까지 지급됩니다.
+
+| 직급 | 일비 |
+|---|---|
+| 사원·대리 | 30,000원 |
+
+- 근거: \`규정/출장비 규정.docx\`
+- 해외 출장은 \`travel-policy.pdf\` 2쪽에 1박 120달러로 적혀 있습니다.
+
+<img src="http://127.0.0.1:1/leak.png"><script>window.hacked = 1</script>`;
+const llm = await fakeLlm((b) => {
+  const last = b.messages.at(-1);
+  if (b.tools?.[0].function.name === 'get_office_code') return { calls: [['get_office_code', { office: '서울' }]] };
+  if (last.content?.includes('"확인"')) return { text: '확인' };
+  if (last.content?.includes('길게')) return { text: '아주 긴 답변입니다. '.repeat(200) };
+  if (last.content?.includes('고장')) return { status: 500, error: 'CUDA out of memory' };
+  const turn = b.messages.slice(b.messages.findLastIndex((m) => m.role === 'user')).filter((m) => m.role === 'assistant').length;
+  if (turn === 0) return { reasoning: '숙박비 규정을 먼저 찾아본다.', calls: [['search_text', { query: '숙박비' }]] };
+  if (turn === 1) return { calls: [['read_document', { path: '규정/출장비 규정.docx' }], ['read_document', { path: '규정/없는 파일.pdf' }]] };
+  return { text: ANSWER };
+}, { delay: 15 });
+
+const app = spawn(electron, ['.', `--remote-debugging-port=${PORT}`], { env: { ...process.env, PIXEL_DESKTOP_DATA: data }, stdio: ['ignore', 'pipe', 'pipe'] });
+let output = '';
+app.stdout.on('data', (d) => { output += d; });
+app.stderr.on('data', (d) => { output += d; });
+
+let ws;
+try {
+  let page;
+  for (let i = 0; i < 60 && !page; i++) {
+    await sleep(250);
+    page = await fetch(`http://127.0.0.1:${PORT}/json`).then((r) => r.json()).then((l) => l.find((t) => t.type === 'page')).catch(() => null);
+  }
+  assert.ok(page, '앱이 뜨지 않았습니다');
+  ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
+  let n = 0;
+  const waits = new Map();
+  const problems = [];
+  ws.onmessage = ({ data: raw }) => {
+    const m = JSON.parse(raw);
+    if (m.id) return waits.get(m.id)(m);
+    if (m.method === 'Runtime.exceptionThrown') problems.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
+    if (m.method === 'Log.entryAdded' && m.params.entry.level === 'error') problems.push(m.params.entry.text);
+  };
+  const cdp = (method, params = {}) => new Promise((r) => { waits.set(++n, r); ws.send(JSON.stringify({ id: n, method, params })); });
+  const js = async (expression) => {
+    const { result } = await cdp('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description);
+    return result.result.value;
+  };
+  const until = async (expr, what, ms = 15_000) => {
+    for (const end = Date.now() + ms; Date.now() < end; await sleep(60)) if (await js(expr)) return;
+    throw new Error(`기다렸지만 되지 않음: ${what}\n화면: ${await js('document.body.innerText')}`);
+  };
+  const shot = async (name) => {
+    if (!shots) return;
+    const { result } = await cdp('Page.captureScreenshot', { format: 'png' });
+    await fs.writeFile(path.join(shots, `${name}.png`), Buffer.from(result.data, 'base64'));
+  };
+  const look = (scheme) => cdp('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+  const type = (id, v) => js(`{ const e = document.getElementById('${id}'); e.value = ${JSON.stringify(v)}; e.dispatchEvent(new Event('input')); e.dispatchEvent(new Event('change')); }`);
+  const click = (sel) => js(`document.querySelector(${JSON.stringify(sel)}).click()`);
+  await cdp('Runtime.enable');
+  await cdp('Log.enable');
+  await look('light');
+
+  await until(`document.querySelector('.hello h1')?.textContent.includes('LLM')`, '첫 화면');
+  await shot('1-첫화면');
+
+  await click('#server');
+  await type('f-url', llm.url);
+  await type('f-key', 'sk-test-secret');
+  await click('#load-models');
+  await until(`document.getElementById('f-model').value === 'qwen-test'`, '모델 불러오기');
+  assert.equal(await js(`document.getElementById('f-ctx').value`), '32768');
+  await click('#test');
+  await until(`document.getElementById('result').textContent.includes('도구 호출도 됩니다')`, '연결 시험');
+  await shot('2-연결설정');
+  await click('#save');
+  await until(`!document.getElementById('settings').open`, '저장');
+  await until(`document.querySelectorAll('.try').length === 3`, '폴더를 연 첫 화면');
+  await shot('3-폴더');
+
+  await type('input', '국내 출장 숙박비 한도가 얼마야?');
+  await js(`document.getElementById('input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }))`);
+  assert.equal(await js(`document.querySelectorAll('.user').length`), 0, '한글 조합 중 Enter 는 보내지 않는다');
+  await js(`document.getElementById('input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+  await until(`document.querySelector('.answer')`, '답변 시작');
+  await shot('4-답변중');
+  await until(`document.getElementById('status').textContent === '다 했습니다'`, '답변 끝');
+  assert.match(await js(`document.getElementById('log').innerText`), /12만 원/);
+  assert.equal(await js(`document.querySelectorAll('#log details:not(.think)').length`), 3);
+  assert.equal(await js(`document.querySelectorAll('#log .fail').length`), 1);
+  assert.equal(await js(`document.querySelectorAll('#log img, #log script').length`), 0, '답변의 그림과 스크립트를 막는다');
+  assert.equal(await js(`window.hacked`), undefined);
+  await shot('5-답변');
+  await look('dark');
+  await shot('6-어두운화면');
+  await look('light');
+
+  await type('input', '길게 써 줘');
+  await click('#submit');
+  await until(`document.querySelectorAll('.user').length === 2 && document.getElementById('status').textContent === '답변을 쓰고 있습니다'`, '긴 답변');
+  await click('#submit');
+  await until(`document.getElementById('submit').textContent === '보내기'`, '멈추기');
+  assert.match(await js(`document.getElementById('log').innerText`), /여기서 멈췄습니다/);
+
+  await type('input', '고장 내 줘');
+  await click('#submit');
+  await until(`document.querySelector('.problem')`, '오류 표시');
+  assert.match(await js(`document.querySelector('.problem').textContent`), /CUDA out of memory/);
+  await shot('7-오류');
+
+  await click('#new-chat');
+  assert.equal(await js(`document.querySelectorAll('.user').length`), 0);
+  await click('.chat .open');
+  await until(`document.querySelectorAll('.user').length === 3`, '대화 다시 열기');
+  assert.equal(await js(`document.querySelectorAll('#log details:not(.think)').length`), 3);
+
+  // 실행 중에 지운 대화가 되살아나지 않는다
+  await click('#new-chat');
+  await type('input', '길게 한 번 더');
+  await click('#submit');
+  await until(`document.getElementById('status').textContent === '답변을 쓰고 있습니다'`, '지울 대화');
+  await js(`{ const d = document.querySelector('.chat.on .del'); d.click(); d.click(); }`);
+  await until(`document.querySelectorAll('.chat').length === 1`, '대화 삭제');
+  await sleep(500);
+  assert.equal((await fs.readdir(path.join(data, 'conversations'))).length, 1);
+
+  const saved = await fs.readFile(path.join(data, 'settings.json'), 'utf8');
+  assert.ok(!saved.includes('sk-test-secret'), '키를 평문으로 저장하지 않는다');
+  assert.ok(!(await js(`window.pixel.state().then(JSON.stringify)`)).includes('keyEnc'), '화면에 키를 넘기지 않는다');
+  assert.ok(llm.requests.every((r) => r.auth === 'Bearer sk-test-secret'));
+  await click('#server');
+  await type('f-url', 'http://127.0.0.1:9/v1');
+  assert.match(await js(`document.getElementById('url-note').textContent`), /키를 다시/);
+  await js(`document.getElementById('cancel').click()`);
+
+  await cdp('Emulation.setDeviceMetricsOverride', { width: 720, height: 520, deviceScaleFactor: 1, mobile: false });
+  await sleep(200);
+  assert.ok(await js(`document.documentElement.scrollWidth <= innerWidth`), '가장 작은 창에서 가로로 넘치지 않는다');
+  assert.ok(await js(`document.getElementById('composer').getBoundingClientRect().bottom <= innerHeight`), '가장 작은 창에서도 입력 칸이 보인다');
+  await shot('8-작은창');
+  assert.deepEqual(problems, [], '화면 오류');
+  console.log('앱 점검 통과');
+} catch (e) {
+  console.error(e, output.slice(-1500));
+  process.exitCode = 1;
+} finally {
+  ws?.close();
+  const gone = new Promise((r) => app.once('exit', r));
+  app.kill();
+  await Promise.race([gone, sleep(3000)]);
+  await llm.close();
+  await fs.rm(base, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }).catch((e) => console.error('임시 폴더를 지우지 못했습니다:', e.message));
+}

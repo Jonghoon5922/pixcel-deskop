@@ -1,0 +1,514 @@
+const $ = (id) => document.getElementById(id);
+const el = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+const ko = (n) => n.toLocaleString('ko');
+
+let state;
+let chat = null; // 화면에 보이는 대화 { id, title, folder, messages, usage }
+let useFolder = true;
+let busy = new Set();
+let live = null; // 받는 중인 답변 { text, reasoning, box, think }
+let toolRows = new Map(); // 도구 호출 ID → 화면의 줄
+let toolArgs = new Map(); // 도구 호출 ID → 입력값
+
+/** IPC 호출. 실패하면 문구를 담은 Error 를 던진다 */
+async function ask(name, ...args) {
+  const r = await window.pixel[name](...args);
+  if (r.error) throw Object.assign(new Error(r.error), { kind: r.kind });
+  return r.value;
+}
+
+// ---------- 글 그리기 ----------
+
+DOMPurify.addHook('afterSanitizeAttributes', (n) => {
+  if (n.tagName === 'A') n.title = n.getAttribute('href') || '';
+});
+/** 그림을 막는다. 문서에 숨은 지시가 그림 주소에 내용을 실어 밖으로 보낼 수 있기 때문이다 */
+const markdown = (text) =>
+  DOMPurify.sanitize(marked.parse(text, { gfm: true, breaks: true }), {
+    USE_PROFILES: { html: true },
+    FORBID_TAGS: ['img', 'picture', 'source', 'video', 'audio', 'form', 'input', 'button', 'textarea', 'select', 'style', 'details', 'summary'],
+    FORBID_ATTR: ['style', 'class', 'id'],
+  });
+
+const log = $('log');
+const nearEnd = () => log.scrollHeight - log.scrollTop - log.clientHeight < 90;
+/** 사용자가 위로 올려 읽는 중이면 따라 내려가지 않는다 */
+function append(node, force) {
+  const stick = force || nearEnd();
+  log.append(node);
+  if (stick) log.scrollTop = log.scrollHeight;
+  return node;
+}
+
+function addUser(text) {
+  const row = el('div', 'user');
+  row.append(el('p', '', text));
+  append(row, true);
+}
+
+const LABEL = {
+  list_files: (a) => `폴더 보기: ${a.path || '맨 위'}`,
+  find_files: (a) => `파일 찾기: ${a.name || ''}`,
+  search_text: (a) => `내용 찾기: ${a.query || ''}${a.path ? ` (${a.path})` : ''}`,
+  read_document: (a) => `읽기: ${a.path || ''}`,
+};
+const toolLabel = (name, args) => (Object.hasOwn(LABEL, name) ? LABEL[name](args || {}) : `알 수 없는 도구: ${name}`);
+
+function addTool(id, name, args) {
+  const row = el('details', 'wait');
+  const sum = el('summary');
+  sum.append(el('span', 'what', toolLabel(name, args)), el('span', 'got', ''));
+  row.append(sum, el('pre'));
+  toolRows.set(id, row);
+  return append(row);
+}
+function endTool(m) {
+  const row = toolRows.get(m.tool_call_id) || addTool(m.tool_call_id, m._name, toolArgs.get(m.tool_call_id));
+  row.className = m._ok ? '' : 'fail';
+  row.querySelector('.got').textContent = m._summary || '';
+  row.querySelector('pre').textContent = m.content;
+}
+
+function addThink(text) {
+  const row = el('details', 'think');
+  const sum = el('summary');
+  sum.append(el('span', '', '생각 과정'));
+  row.append(sum, el('pre', '', text));
+  return append(row);
+}
+
+function finishAnswer(m, box) {
+  if (!m.content) return box?.remove();
+  box ||= append(el('div', 'answer'));
+  box.innerHTML = markdown(m.content);
+  for (const pre of box.querySelectorAll('pre')) pre.tabIndex = 0;
+  if (m.tool_calls) return;
+  const tail = el('div', 'tail');
+  const copy = el('button', 'quiet', '복사');
+  copy.onclick = async () => {
+    await navigator.clipboard.writeText(m.content);
+    copy.textContent = '복사됨';
+    setTimeout(() => { copy.textContent = '복사'; }, 1500);
+  };
+  tail.append(copy);
+  if (m._stopped) tail.append(el('span', '', '여기서 멈췄습니다'));
+  if (m._truncated) tail.append(el('span', '', '서버의 출력 길이 제한으로 잘렸습니다'));
+  append(tail);
+}
+
+function addProblem(text) {
+  const box = el('div', 'problem', text);
+  const again = el('button', 'btn', '설정 열기');
+  again.onclick = () => openSettings();
+  box.append(el('br'), again);
+  append(box, true);
+}
+
+function hello() {
+  const box = el('div', 'hello');
+  if (!state.profiles.length) {
+    box.append(el('h1', '', '먼저 LLM을 연결해 주세요'), el('p', '', 'vLLM, Ollama처럼 이미 실행 중인 모델의 주소나 업체 API의 주소를 등록하면 바로 쓸 수 있습니다.'));
+    const b = el('button', 'btn primary', 'LLM 연결하기');
+    b.onclick = () => openSettings();
+    box.append(b);
+  } else if (!folder()) {
+    box.append(el('h1', '', '어떤 폴더를 볼까요?'), el('p', '', '폴더를 열면 안에 있는 PDF, Word, Excel, 텍스트 문서를 찾아 읽고 답합니다. 폴더 밖은 보지 않습니다. 폴더 없이 대화만 해도 됩니다.'));
+    const b = el('button', 'btn primary', '폴더 열기');
+    b.onclick = pickFolder;
+    box.append(b);
+  } else {
+    box.append(el('h1', '', `${baseName(folder())} 폴더를 보고 있어요`), el('p', '', '문서를 찾아 읽고, 어느 파일의 어디에 있는 내용인지 함께 알려 드립니다.'));
+    for (const t of ['이 폴더에 어떤 문서가 있는지 정리해 줘', '최근에 작성한 회의록을 찾아서 결정 사항만 뽑아 줘', '규정 문서에서 신청 기한이 있는 항목을 표로 만들어 줘']) {
+      const b = el('button', 'try', t);
+      b.onclick = () => { $('input').value = t; fit(); $('input').focus(); };
+      box.append(b);
+    }
+  }
+  append(box);
+}
+
+// ---------- 화면 전체 ----------
+
+const baseName = (p) => p.split(/[\\/]/).filter(Boolean).pop() || p;
+const folder = () => (useFolder ? state.lastFolder : null);
+const active = () => state.profiles.find((p) => p.id === state.activeProfile);
+const isBusy = () => Boolean(chat?.id && busy.has(chat.id));
+
+function renderChrome() {
+  const nav = $('chats');
+  nav.replaceChildren();
+  let group = '';
+  const today = new Date().setHours(0, 0, 0, 0);
+  for (const c of state.chats) {
+    const name = c.updated >= today ? '오늘' : c.updated >= today - 6 * 864e5 ? '지난 7일' : '이전';
+    if (name !== group) nav.append(el('h3', '', (group = name)));
+    const row = el('div', `chat${c.id === chat?.id ? ' on' : ''}${busy.has(c.id) ? ' busy' : ''}`);
+    const open = el('button', 'open', c.title);
+    open.title = c.title;
+    open.onclick = () => openChat(c.id);
+    const del = el('button', 'del', '삭제');
+    del.setAttribute('aria-label', `${c.title} 삭제`);
+    del.onclick = async () => {
+      if (!del.classList.contains('sure')) {
+        del.classList.add('sure');
+        del.textContent = '정말 삭제';
+        setTimeout(() => { del.classList.remove('sure'); del.textContent = '삭제'; }, 2500);
+        return;
+      }
+      state = await ask('deleteChat', c.id);
+      busy.delete(c.id);
+      if (chat?.id === c.id) newChat();
+      else renderChrome();
+    };
+    row.append(open, del);
+    nav.append(row);
+  }
+  if (!state.chats.length) nav.append(el('p', 'empty-list', '나눈 대화가 여기에 쌓입니다.'));
+
+  const p = active();
+  const server = $('server');
+  server.replaceChildren(el('b', '', p ? p.name : 'LLM 연결 안 됨'));
+  if (p) {
+    server.append(el('span', '', `${new URL(p.baseUrl).host}${p.local ? ' (이 PC)' : ''}`));
+    if (p.caps && !p.caps.tools) server.append(el('span', 'warn', '채팅만 가능 (도구 호출 안 됨)'));
+  } else server.append(el('span', '', '눌러서 연결하기'));
+
+  $('folder').textContent = folder() ? `폴더: ${baseName(folder())}` : '폴더 열기';
+  $('folder').title = folder() || '';
+  $('folder-off').hidden = !folder();
+  $('folder').disabled = $('folder-off').disabled = isBusy();
+  const u = chat?.usage;
+  $('usage').textContent = u?.input ? `입력 ${ko(u.input)} · 출력 ${ko(u.output)} 토큰` : '';
+  $('submit').textContent = isBusy() ? '멈추기' : '보내기';
+  $('submit').classList.toggle('primary', !isBusy());
+}
+
+function renderLog() {
+  log.replaceChildren();
+  toolRows = new Map();
+  toolArgs = new Map();
+  live = null;
+  if (!chat?.messages.length) return hello();
+  for (const m of chat.messages) drawMessage(m);
+  if (chat.lastError) addProblem(chat.lastError);
+  log.scrollTop = log.scrollHeight;
+}
+
+function drawMessage(m) {
+  if (m.role === 'user') return addUser(m.content);
+  if (m.role === 'tool') return endTool(m);
+  for (const c of m.tool_calls || []) {
+    try { toolArgs.set(c.id, JSON.parse(c.function.arguments)); } catch { /* 표시만 비운다 */ }
+  }
+  if (m._reasoning) addThink(m._reasoning);
+  finishAnswer(m);
+}
+
+function say(text, move, ms) {
+  $('status').textContent = text;
+  Crew.set(move, ms);
+  clearTimeout(say.timer);
+  if (ms) say.timer = setTimeout(() => { $('status').textContent = ''; }, ms);
+}
+
+function newChat() {
+  chat = null;
+  renderChrome();
+  renderLog();
+  say('', 'idle');
+  $('input').focus();
+}
+
+async function openChat(id) {
+  const c = await ask('openChat', id);
+  state = await ask('state');
+  chat = c;
+  useFolder = Boolean(c.folder) && c.folder === state.lastFolder;
+  if (c.running) busy.add(id);
+  renderLog();
+  renderChrome();
+  if (isBusy()) say('답변을 작성하고 있습니다', 'type');
+  else say('', 'idle');
+}
+
+async function pickFolder() {
+  const f = await ask('pickFolder');
+  if (!f) return;
+  state.lastFolder = f;
+  useFolder = true;
+  renderChrome();
+  if (!chat) renderLog();
+}
+
+// ---------- 보내기와 받기 ----------
+
+const input = $('input');
+function fit() {
+  input.style.height = 'auto';
+  input.style.height = `${input.scrollHeight}px`;
+}
+
+let sending = false;
+async function submit() {
+  if (isBusy()) return ask('stop', chat.id);
+  const text = input.value.trim();
+  if (!text || sending) return;
+  if (!active()) return openSettings();
+  sending = true;
+  const here = chat;
+  try {
+    const r = await ask('send', { id: here?.id, text, useFolder: Boolean(folder()) });
+    busy.add(r.id);
+    // 보내는 사이에 다른 대화로 옮겼으면 화면은 그대로 둔다
+    if (chat === here) {
+      if (!chat) {
+        chat = { id: r.id, title: r.title, folder: r.folder, messages: [], usage: null };
+        log.replaceChildren();
+      }
+      log.querySelectorAll('.problem').forEach((n) => n.remove());
+      addUser(text);
+      input.value = '';
+      fit();
+      say('답변을 생각하고 있습니다', 'type');
+    }
+    state = await ask('state');
+  } catch (e) {
+    addProblem(e.message);
+    say('보내지 못했습니다', 'stuck', 5000);
+  } finally {
+    sending = false;
+    renderChrome();
+  }
+}
+
+let frame = 0;
+function paintLive() {
+  frame = 0;
+  if (!live) return;
+  const stick = nearEnd();
+  if (live.reasoning) {
+    live.think ||= addThink('');
+    live.think.querySelector('pre').textContent = live.reasoning;
+  }
+  if (live.text) {
+    live.box ||= append(el('div', 'answer'));
+    live.box.innerHTML = markdown(live.text);
+  }
+  if (stick) log.scrollTop = log.scrollHeight;
+}
+
+window.pixel.onAgent(async (e) => {
+  if (e.type === 'end') {
+    busy.delete(e.chat);
+    state = await ask('state');
+  }
+  if (e.chat !== chat?.id) {
+    if (e.type === 'end') renderChrome();
+    return;
+  }
+  if (e.type === 'delta') {
+    live ||= { text: '', reasoning: '' };
+    live.text += e.text;
+    live.reasoning += e.reasoning;
+    $('status').textContent = live.text ? '답변을 쓰고 있습니다' : '생각하고 있습니다';
+    // 조각마다 다시 그리지 않고 화면 주기에 맞춘다
+    frame ||= requestAnimationFrame(paintLive);
+  } else if (e.type === 'message') {
+    cancelAnimationFrame(frame);
+    paintLive();
+    if (e.message._reasoning && !live?.think) addThink(e.message._reasoning);
+    finishAnswer(e.message, live?.box);
+    live = null;
+  } else if (e.type === 'tool-start') {
+    addTool(e.id, e.name, e.args);
+    say(toolLabel(e.name, e.args), 'search');
+  } else if (e.type === 'tool-end') {
+    endTool(e.message);
+    say('찾은 내용을 확인하고 있습니다', 'type');
+  } else if (e.type === 'end') {
+    live = null;
+    if (e.usage) chat.usage = e.usage;
+    if (e.status === 'error') {
+      addProblem(e.error);
+      say('문제가 생겼습니다', 'stuck', 8000);
+    } else if (e.status === 'stopped') say('멈췄습니다', 'idle');
+    else if (e.status === 'limit') say('도구 호출 한도에 닿아 여기까지 확인했습니다', 'flag', 6000);
+    else if (e.status === 'bad-tools') say('모델이 도구를 잘못 호출해 확인을 마치지 못했습니다', 'stuck', 8000);
+    else say('다 했습니다', 'flag', 4000);
+    renderChrome();
+  }
+});
+
+$('composer').onsubmit = (e) => { e.preventDefault(); submit(); };
+input.oninput = fit;
+input.onkeydown = (e) => {
+  // 한글을 조합하는 중의 Enter 는 글자를 확정하는 키다
+  if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+  e.preventDefault();
+  if (!isBusy()) submit();
+};
+$('new-chat').onclick = newChat;
+$('folder').onclick = pickFolder;
+$('folder-off').onclick = () => { useFolder = false; renderChrome(); if (!chat) renderLog(); };
+log.addEventListener('click', (e) => {
+  const a = e.target.closest('a');
+  if (!a) return;
+  e.preventDefault();
+  ask('openLink', a.href);
+});
+
+// ---------- 연결 설정 ----------
+
+const dlg = $('settings');
+let editing = null; // 고치는 중인 등록 정보. 새로 만들면 null
+let caps = null; // 지금 입력값으로 시험한 결과
+
+const draft = () => ({ id: editing?.id, baseUrl: $('f-url').value, apiKey: $('f-key').value, model: $('f-model').value.trim(), contextTokens: $('f-ctx').value, name: $('f-name').value, caps });
+
+function result(text, kind = '') {
+  $('result').hidden = !text;
+  $('result').className = `result ${kind}`;
+  $('result').textContent = text;
+}
+
+function showCaps(c) {
+  if (!c) return result('');
+  if (c.tools) return result(`연결되었습니다. 도구 호출도 됩니다.${c.streamTools ? '' : '\n이 서버는 도구를 쓸 때 답변이 한 번에 나타납니다.'}`);
+  result(`채팅은 되지만 도구 호출이 되지 않아 문서를 읽을 수 없습니다.\n${c.toolNote}`, 'bad');
+}
+
+function urlNote() {
+  const v = $('f-url').value.trim();
+  let text = '';
+  try {
+    const u = new URL(/^[a-z]+:\/\//i.test(v) ? v : `http://${v}`);
+    const local = /^(localhost|127\..*|\[::1\])$/.test(u.hostname);
+    if (v && !local) text = `대화와 읽은 문서의 내용이 ${u.hostname} 서버로 전송됩니다.${u.protocol === 'http:' ? ' http 연결은 암호화되지 않으므로 믿을 수 있는 네트워크에서만 사용하세요.' : ''}`;
+    if (editing?.hasKey && !$('f-key').value && new URL(editing.baseUrl).origin !== u.origin) text += ' 서버가 바뀌었으므로 API 키를 다시 넣어야 합니다.';
+  } catch { /* 입력하는 중이다 */ }
+  $('url-note').hidden = !text;
+  $('url-note').textContent = text;
+}
+
+function fill(p) {
+  editing = p || null;
+  caps = p?.caps || null;
+  $('f-url').value = p?.baseUrl || '';
+  $('f-key').value = '';
+  $('f-key').placeholder = p?.hasKey ? '저장된 키를 그대로 사용' : '';
+  $('f-model').value = p?.model || '';
+  $('f-ctx').value = p?.contextTokens || 32768;
+  $('f-name').value = p?.name || '';
+  $('model-list').replaceChildren();
+  $('delete-profile').hidden = !p;
+  showCaps(caps);
+  urlNote();
+  const tabs = $('profile-tabs');
+  tabs.replaceChildren();
+  tabs.hidden = !state.profiles.length;
+  for (const q of [...state.profiles, null]) {
+    const b = el('button', (q?.id || null) === (p?.id || null) ? 'on' : '', q ? q.name : '새로 추가');
+    b.type = 'button';
+    b.onclick = () => fill(q);
+    tabs.append(b);
+  }
+}
+
+function openSettings() {
+  fill(active());
+  if (!dlg.open) dlg.showModal();
+  if (!editing) $('f-url').focus();
+}
+
+let job = 0; // 늦게 온 결과가 새 입력의 결과를 덮지 않게 한다
+async function working(text, fn) {
+  const mine = ++job;
+  const buttons = ['load-models', 'test', 'save'].map($);
+  for (const b of buttons) b.disabled = true;
+  if (text) result(text, 'wait');
+  try {
+    await fn(() => mine === job && dlg.open);
+  } catch (e) {
+    if (mine === job) result(e.message, 'bad');
+  } finally {
+    if (mine === job) for (const b of buttons) b.disabled = false;
+  }
+}
+function stale() {
+  job++;
+  for (const id of ['load-models', 'test', 'save']) $(id).disabled = false;
+  caps = null;
+  result('');
+}
+
+for (const id of ['f-url', 'f-key', 'f-model']) $(id).addEventListener('input', () => { stale(); urlNote(); });
+
+let models = [];
+$('load-models').onclick = () => working('모델 목록을 불러오고 있습니다…', async (ok) => {
+  const list = await ask('models', draft());
+  if (!ok()) return;
+  models = list;
+  $('model-list').replaceChildren(...list.map((m) => Object.assign(el('option'), { value: m.id })));
+  if (list.length === 1 || !$('f-model').value) $('f-model').value = list[0]?.id || '';
+  setContext();
+  result(list.length ? `모델 ${list.length}개를 찾았습니다: ${list.slice(0, 5).map((m) => m.id).join(', ')}` : '서버에 등록된 모델이 없습니다.', list.length ? '' : 'bad');
+});
+function setContext() {
+  const m = models.find((x) => x.id === $('f-model').value);
+  if (m?.contextTokens) $('f-ctx').value = m.contextTokens;
+}
+$('f-model').addEventListener('change', setContext);
+
+const runProbe = async (ok) => {
+  const c = await ask('probe', draft());
+  if (!ok()) return false;
+  caps = c;
+  showCaps(c);
+  return true;
+};
+$('test').onclick = () => working('실제로 대화와 도구 호출을 시험하고 있습니다. 모델에 따라 1~2분 걸릴 수 있습니다…', runProbe);
+
+$('profile').onsubmit = (e) => {
+  e.preventDefault();
+  // 시험하지 않은 연결은 저장하기 전에 시험한다
+  working(caps ? '' : '저장하기 전에 연결을 시험하고 있습니다…', async (ok) => {
+    const tested = Boolean(caps);
+    if (!tested && !(await runProbe(ok))) return;
+    state = await ask('saveProfile', draft());
+    editing = active();
+    renderChrome();
+    if (!chat) renderLog();
+    // 도구 호출이 안 되면 그 사실을 읽을 수 있게 창을 닫지 않는다
+    if (!caps.tools && !tested) {
+      fill(active());
+      result(`저장했습니다. ${$('result').textContent}`, 'bad');
+      return;
+    }
+    dlg.close();
+    say('연결했습니다', 'wave', 4000);
+  });
+};
+$('delete-profile').onclick = async () => {
+  state = await ask('deleteProfile', editing.id);
+  renderChrome();
+  if (!chat) renderLog();
+  fill(active());
+};
+$('cancel').onclick = () => dlg.close();
+dlg.addEventListener('close', () => { job++; for (const id of ['load-models', 'test', 'save']) $(id).disabled = false; });
+$('server').onclick = () => openSettings();
+
+// ---------- 시작 ----------
+
+(async () => {
+  state = await ask('state');
+  busy = new Set(state.running);
+  renderChrome();
+  newChat();
+  if (state.profiles.length) say('안녕하세요', 'wave', 3000);
+})();

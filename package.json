@@ -1,0 +1,24 @@
+{
+  "name": "pixel-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "description": "픽셀 데스크탑: LLM을 골라 쓰는 개인용 데스크톱 에이전트",
+  "type": "module",
+  "main": "src/main/main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test \"tests/*.test.js\""
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "dompurify": "^3.5.1",
+    "fflate": "^0.8.4",
+    "marked": "^18.4.2",
+    "pdfjs-dist": "^6.5.438"
+  },
+  "devDependencies": {
+    "electron": "^45.8.1"
+  }
+}

@@ -1,0 +1,70 @@
+// 설정과 대화를 사용자 데이터 폴더에 JSON 으로 저장한다.
+import fs from 'node:fs';
+import path from 'node:path';
+
+const ID = /^[0-9a-f-]{36}$/;
+
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/** 쓰는 도중에 꺼져도 파일이 깨지지 않도록 임시 파일에 쓰고 바꿔치기한다 */
+function writeJson(file, data) {
+  const tmp = `${file}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 1));
+  fs.renameSync(tmp, file);
+}
+
+export class Store {
+  constructor(dir) {
+    this.settingsFile = path.join(dir, 'settings.json');
+    this.chatDir = path.join(dir, 'conversations');
+    fs.mkdirSync(this.chatDir, { recursive: true });
+    const saved = readJson(this.settingsFile);
+    if (!saved && fs.existsSync(this.settingsFile)) {
+      // 읽지 못한 설정을 덮어써서 잃지 않도록 따로 남긴다
+      fs.copyFileSync(this.settingsFile, `${this.settingsFile}.broken`);
+    }
+    this.settings = { profiles: [], activeProfile: null, lastFolder: null, ...saved };
+    this.index = new Map();
+    for (const f of fs.readdirSync(this.chatDir)) {
+      if (!f.endsWith('.json')) continue;
+      const c = readJson(path.join(this.chatDir, f));
+      if (c?.id && `${c.id}.json` === f) this.index.set(c.id, summary(c));
+    }
+  }
+
+  saveSettings() {
+    writeJson(this.settingsFile, this.settings);
+  }
+
+  file(id) {
+    if (!ID.test(id)) throw new Error('잘못된 대화 ID입니다.');
+    return path.join(this.chatDir, `${id}.json`);
+  }
+
+  list() {
+    return [...this.index.values()].sort((a, b) => b.updated - a.updated);
+  }
+
+  load(id) {
+    return readJson(this.file(id));
+  }
+
+  save(chat) {
+    chat.updated = Date.now();
+    writeJson(this.file(chat.id), chat);
+    this.index.set(chat.id, summary(chat));
+  }
+
+  remove(id) {
+    fs.rmSync(this.file(id), { force: true });
+    this.index.delete(id);
+  }
+}
+
+const summary = ({ id, title, updated, folder }) => ({ id, title, updated, folder });

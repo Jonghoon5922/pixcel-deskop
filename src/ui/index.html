@@ -1,0 +1,85 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <title>픽셀 데스크탑</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside>
+    <button id="new-chat" class="btn">새 대화</button>
+    <nav id="chats" aria-label="대화 목록"></nav>
+    <button id="server" class="server" title="LLM 연결 설정"></button>
+  </aside>
+
+  <main>
+    <header>
+      <button id="folder" class="folder"></button>
+      <button id="folder-off" class="quiet" hidden>폴더 닫기</button>
+      <span id="usage" class="usage"></span>
+    </header>
+
+    <section id="log" aria-live="polite"></section>
+
+    <div id="dock">
+      <div id="stage">
+        <canvas id="crew" aria-hidden="true"></canvas>
+        <p id="status" role="status"></p>
+      </div>
+      <form id="composer">
+        <textarea id="input" rows="1" placeholder="무엇을 도와드릴까요?" aria-label="메시지"></textarea>
+        <button id="submit" class="btn primary" type="submit">보내기</button>
+      </form>
+    </div>
+  </main>
+
+  <dialog id="settings" aria-labelledby="settings-title">
+    <form id="profile" method="dialog" autocomplete="off">
+      <h2 id="settings-title">LLM 연결</h2>
+      <div id="profile-tabs" class="tabs"></div>
+
+      <label for="f-url">서버 주소</label>
+      <input id="f-url" placeholder="http://192.168.0.10:8000/v1" spellcheck="false">
+      <p id="url-note" class="note" hidden></p>
+
+      <label for="f-key">API 키 <small>필요한 서버만</small></label>
+      <input id="f-key" type="password" spellcheck="false">
+
+      <label for="f-model">모델</label>
+      <div class="row">
+        <input id="f-model" list="model-list" spellcheck="false" placeholder="서버에 등록된 모델명">
+        <datalist id="model-list"></datalist>
+        <button type="button" id="load-models" class="btn">불러오기</button>
+      </div>
+
+      <div class="cols">
+        <div>
+          <label for="f-ctx">문맥 길이 <small>토큰</small></label>
+          <input id="f-ctx" type="number" min="4096" step="1024">
+        </div>
+        <div>
+          <label for="f-name">표시 이름 <small>선택</small></label>
+          <input id="f-name">
+        </div>
+      </div>
+
+      <div id="result" class="result" role="status" hidden></div>
+
+      <div class="actions">
+        <button type="button" id="delete-profile" class="quiet danger" hidden>연결 삭제</button>
+        <span class="grow"></span>
+        <button type="button" id="cancel" class="quiet">취소</button>
+        <button type="button" id="test" class="btn">연결 시험</button>
+        <button type="submit" id="save" class="btn primary">저장</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="../../node_modules/marked/lib/marked.umd.js"></script>
+  <script src="../../node_modules/dompurify/dist/purify.min.js"></script>
+  <script src="crew-art.js"></script>
+  <script src="crew.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
