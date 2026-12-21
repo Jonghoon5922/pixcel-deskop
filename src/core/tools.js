@@ -483,6 +483,19 @@ const TOOLS = {
     },
   },
 
+  run_agent: {
+    agent: true,
+    def: def('run_agent', '하위 에이전트에게 일을 맡기고 결과만 받는다. 하위 에이전트는 이 대화를 모르므로 prompt 에 목적, 찾을 곳, 돌려받을 형식까지 모두 적는다. 서로 독립적인 일 여러 개를 한 번에 호출하면 동시에 진행된다. 간단한 일은 맡기지 말고 직접 한다.', {
+      description: str('맡길 일의 짧은 이름(3~6단어). 화면에 보인다'),
+      prompt: str('하위 에이전트에게 줄 지시 전체'),
+      agent: str('에이전트 종류. 생략하면 general'),
+    }, ['description', 'prompt']),
+    // 실행은 agent.js 가 맡는다. 하위 에이전트도 같은 실행기를 쓰기 때문이다
+    async run() {
+      throw new ToolError('run_agent 는 실행기에서만 처리합니다.');
+    },
+  },
+
   use_skill: {
     skill: true,
     def: def('use_skill', '스킬(일을 하는 방법을 정리한 안내서)의 본문을 불러온다. 시스템 프롬프트의 스킬 목록에 요청과 맞는 스킬이 있으면, 일을 시작하기 전에 먼저 부르고 그 안내를 따른다. file 을 넣으면 그 스킬 폴더의 파일을 읽는다.', {
@@ -546,6 +559,7 @@ export const CHOICES = {
   run_command: { title: '명령 실행', mode: 'ask' },
   web_fetch: { title: '웹 페이지 가져오기', mode: 'ask' },
   memory: { title: '기억 남기기·지우기', mode: 'auto' },
+  run_agent: { title: '하위 에이전트에게 맡기기', mode: 'auto' },
 };
 // 기억 도구 두 개는 한 설정(memory)을 따른다
 const choiceOf = (name) => (name === 'save_memory' || name === 'delete_memory' ? 'memory' : name);
@@ -555,9 +569,9 @@ export const modeOf = (name, modes = {}) => {
 };
 
 /** 지금 모델에 줄 내장 도구. 폴더가 없으면 웹 도구만 남는다 */
-export function builtinDefs({ root, modes = {}, skills = false } = {}) {
+export function builtinDefs({ root, modes = {}, skills = false, agents = false } = {}) {
   return Object.values(TOOLS)
-    .filter((t) => (t.skill ? skills : root || t.web || t.memory) && modeOf(t.def.function.name, modes) !== 'off')
+    .filter((t) => (t.skill ? skills : t.agent ? agents : root || t.web || t.memory) && modeOf(t.def.function.name, modes) !== 'off')
     .map((t) => t.def);
 }
 
@@ -574,6 +588,11 @@ const HOOK = {
     (i, rel) => ({ path: rel(i.file_path), old_text: i.old_string, new_text: i.new_string, replace_all: i.replace_all }),
   ],
   run_command: ['Bash', (a) => ({ command: a.command, ...(a.timeout ? { timeout: a.timeout * 1000 } : {}) }), (i) => ({ command: i.command, timeout: i.timeout === undefined ? undefined : Math.ceil(i.timeout / 1000) })],
+  run_agent: [
+    'Agent',
+    (a) => ({ description: a.description, prompt: a.prompt, subagent_type: a.agent || 'general' }),
+    (i) => ({ description: i.description, prompt: i.prompt, agent: i.subagent_type === 'general' ? undefined : i.subagent_type }),
+  ],
   use_skill: ['Skill', (a) => ({ skill: a.name, ...(a.file ? { file: a.file } : {}) }), (i) => ({ name: i.skill, file: i.file })],
   web_fetch: ['WebFetch', (a) => ({ url: a.url, prompt: '' }), (i) => ({ url: i.url })],
 };

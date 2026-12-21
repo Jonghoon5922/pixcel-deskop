@@ -196,7 +196,7 @@ input { width: 100%; padding: 8px 10px; background: var(--desk); border: 1px sol
 #slash b { font: 600 13px var(--mono); white-space: nowrap; }
 #slash span { font-size: 13px; color: var(--soft); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #slash .note { padding: 6px 12px; margin: 0; }
-#skill-list .src { font-size: 12px; color: var(--soft); white-space: nowrap; }
+#skill-list .src, #agent-list .src { font-size: 12px; color: var(--soft); white-space: nowrap; }
 #skill-list .bad { color: var(--bad); }
 label.check { display: flex; align-items: center; gap: 6px; font-size: 13px; margin: 0; flex: 1; min-width: 0; }
 label.check input { width: auto; flex: none; margin: 0; }

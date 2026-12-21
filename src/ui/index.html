@@ -96,6 +96,14 @@
       <button type="button" id="skill-open" class="btn">스킬 폴더 열기</button>
     </div>
 
+    <h3 class="sub">하위 에이전트</h3>
+    <p class="note">픽셀은 여러 곳을 조사하거나 서로 독립적인 일이 많을 때 하위 에이전트에게 나누어 맡기고 결과만 받습니다. 동시에 4개까지 진행합니다. 역할을 정한 에이전트는 앱의 에이전트 폴더나 열린 폴더의 <code>.claude/agents</code>에 Claude Code와 같은 형식(<code>name</code>, <code>description</code>, <code>tools</code>)의 .md 파일로 둡니다.</p>
+    <div id="agent-list"></div>
+    <div class="actions">
+      <span class="grow"></span>
+      <button type="button" id="agent-open" class="btn">에이전트 폴더 열기</button>
+    </div>
+
     <h3 class="sub">MCP 서버</h3>
     <p class="note">MCP 서버를 연결하면 픽셀이 그 서버의 도구를 씁니다. 새로 연결한 도구는 실행할 때마다 승인을 받습니다. 도구가 많으면 모델이 잘못 고르기 쉬우니 필요한 것만 켜 두세요.</p>
     <div id="mcp-list"></div>

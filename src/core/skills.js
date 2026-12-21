@@ -148,3 +148,39 @@ export function slashOf(text) {
   const m = /^\/([a-z0-9][a-z0-9-]{0,63})(?:\s+([\s\S]*))?$/.exec(String(text || '').trim());
   return m ? { name: m[1], args: (m[2] || '').trim() } : null;
 }
+
+// ---------- 하위 에이전트 종류 ----------
+// Claude Code 의 .claude/agents/*.md 와 같은 모양: 머리말(name, description, tools)과 역할을 적은 본문.
+// tools 는 쉼표로 나눈 도구 이름이다. 픽셀의 이름(read_document)과 Claude Code 의 이름(Read)을 모두 받는다.
+// model 은 아직 읽지 않는다. 하위 에이전트는 지금 대화와 같은 모델을 쓴다.
+
+/** dirs: [{ dir, source }] 앞의 것이 우선한다 */
+export async function scanAgents(dirs) {
+  const out = [];
+  const seen = new Set(['general']);
+  for (const { dir, source } of dirs) {
+    let names;
+    try {
+      names = (await fs.readdir(dir)).filter((n) => n.toLowerCase().endsWith('.md')).sort();
+    } catch {
+      continue;
+    }
+    for (const n of names) {
+      let text;
+      try {
+        const file = path.join(dir, n);
+        if ((await fs.stat(file)).size > SKILL_MAX) continue;
+        text = await fs.readFile(file, 'utf8');
+      } catch {
+        continue;
+      }
+      const { meta, body } = parseSkill(text);
+      const name = String(meta.name || n.slice(0, -3)).trim().toLowerCase();
+      if (!NAME.test(name) || seen.has(name) || !body) continue;
+      seen.add(name);
+      const tools = typeof meta.tools === 'string' && meta.tools.trim() ? meta.tools.split(/[,\s]+/).filter(Boolean) : null;
+      out.push({ name, description: String(meta.description || '').replace(/\s+/g, ' ').trim().slice(0, 1024), tools, prompt: body, source, file: path.join(dir, n) });
+    }
+  }
+  return out;
+}

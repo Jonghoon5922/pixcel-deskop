@@ -13,7 +13,7 @@ import { runAgent, buildMessages } from '../src/core/agent.js';
 import { McpServer, parseConfig, resultText, toolset, commandLine } from '../src/core/mcp.js';
 import { parseHooks, runHooks } from '../src/core/hooks.js';
 import { loadInstructions, Memory } from '../src/core/context.js';
-import { parseSkill, scanSkills, skillBody, skillFile, slashOf } from '../src/core/skills.js';
+import { parseSkill, scanSkills, scanAgents, skillBody, skillFile, slashOf } from '../src/core/skills.js';
 
 let base;
 let root;
@@ -665,4 +665,74 @@ test('모델이 목록을 보고 스킬을 불러 쓰며, 사람만 부르는 �
     await runAgent({ client, caps: CAPS, history: ask('안녕'), root, skills: [] });
     assert.ok(!llm.requests[0].body.tools.some((t) => t.function.name === 'use_skill'));
   });
+});
+
+// ---------- 하위 에이전트 ----------
+
+test('하위 에이전트에게 일을 나눠 동시에 맡기고, 결과를 호출 순서대로 받는다', async () => {
+  const adir = path.join(base, 'agents');
+  await fs.mkdir(adir, { recursive: true });
+  await fs.writeFile(path.join(adir, 'reader.md'), '---\nname: reader\ndescription: 문서만 읽는 에이전트\ntools: Read, list_files\n---\n문서를 읽고 숫자를 그대로 옮긴다.');
+  await fs.writeFile(path.join(adir, 'empty.md'), '---\nname: empty\n---\n');
+  const agents = await scanAgents([{ dir: adir, source: '앱' }]);
+  assert.deepEqual(agents.map((a) => [a.name, a.tools]), [['reader', ['Read', 'list_files']]]);
+
+  let live = 0;
+  let peak = 0;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const reply = async (b) => {
+    const sys = b.messages[0].content;
+    const user = b.messages[1].content;
+    const sub = sys.includes('하위 에이전트("');
+    if (!sub) {
+      if (b.messages.some((m) => m.role === 'tool')) return { text: '두 결과를 합쳐 답합니다' };
+      return { calls: [['run_agent', { description: '규정 조사', prompt: '숙박비 한도를 찾아라', agent: 'reader' }], ['run_agent', { description: '회의록 조사', prompt: '다음 출장지를 찾아라' }], ['run_agent', { description: '없는 종류', prompt: 'x', agent: 'nobody' }]] };
+    }
+    live++;
+    peak = Math.max(peak, live);
+    await sleep(150);
+    live--;
+    const did = b.messages.filter((m) => m.role === 'tool').length;
+    if (user.includes('숙박비')) {
+      assert.deepEqual(b.tools.map((t) => t.function.name), ['list_files', 'read_document'], '에이전트 종류가 정한 도구만 준다');
+      assert.match(sys, /\[에이전트 역할: reader\]\n문서를 읽고/);
+      return did ? { text: '숙박비는 1박 12만 원 (규정/출장비 규정.docx)' } : { calls: [['read_document', { path: '규정/출장비 규정.docx' }]] };
+    }
+    assert.ok(!b.tools.some((t) => t.function.name === 'run_agent'), '하위 에이전트는 다시 맡기지 않는다');
+    return did ? { text: '다음 출장지는 부산 (회의록.txt)' } : { calls: [['write_file', { path: 'x.txt', content: 'x' }]] };
+  };
+  const log = path.join(base, 'hook-sub.jsonl');
+  const saved = [];
+  const approvals = [];
+  await withLlm(reply, async (llm, client) => {
+    const history = ask('출장 준비 내용을 조사해 줘');
+    const r = await runAgent({
+      client, caps: CAPS, history, root, agents,
+      approve: async (info) => { approvals.push(info); return 'deny'; },
+      saveSub: (id, data) => saved.push([id, data.description, data.messages.length]),
+      hook: hookRunner(hooksOf({ SubagentStart: [['reader', 'log', log]], SubagentStop: [['', 'log', log]], PreToolUse: [['Read|Agent', 'log', log]] }), root),
+    });
+    assert.equal(r.status, 'done');
+    assert.ok(peak >= 2, '하위 에이전트를 동시에 돌린다');
+    const tools = history.filter((m) => m.role === 'tool');
+    assert.deepEqual(tools.map((m) => m.tool_call_id), history[1].tool_calls.map((c) => c.id), '결과는 호출한 순서대로 둔다');
+    assert.equal(tools[0].content, '숙박비는 1박 12만 원 (규정/출장비 규정.docx)');
+    assert.deepEqual(tools[0]._steps.map((x) => [x.name, x.summary]), [['read_document', '66자']]);
+    assert.equal(tools[0]._summary, '도구 1회');
+    assert.match(tools[1].content, /부산/);
+    assert.match(tools[2].content, /"nobody" 에이전트는 없습니다. 쓸 수 있는 것: general, reader/);
+    assert.deepEqual(approvals.map((a) => [a.tool, a.agent, a.id.includes('/')]), [['write_file', '회의록 조사', true]], '하위 에이전트의 승인도 사용자에게 묻는다');
+    assert.equal(saved.length, 2);
+    assert.equal(r.usage.input, 100 * llm.requests.length, '하위 에이전트가 쓴 토큰도 더한다');
+    assert.match(llm.requests[0].body.messages[0].content, /run_agent[\s\S]*- reader: 문서만 읽는 에이전트/);
+  });
+  const ev = await readLog(log);
+  const names = ev.map((e) => e.hook_event_name + ':' + (e.tool_name || e.agent_type));
+  assert.ok(names.includes('SubagentStart:reader') && !names.includes('SubagentStart:general'), 'SubagentStart 는 에이전트 종류로 맞춘다');
+  assert.deepEqual(names.filter((n) => n.startsWith('SubagentStop')).sort(), ['SubagentStop:general', 'SubagentStop:reader']);
+  const read = ev.find((e) => e.tool_name === 'Read');
+  assert.equal(read.agent_type, 'reader');
+  assert.match(read.agent_id, /^[0-9a-f]{8}$/);
+  assert.equal(ev.filter((e) => e.tool_name === 'Agent').length, 3);
+  assert.deepEqual(ev.find((e) => e.tool_name === 'Agent').tool_input, { description: '규정 조사', prompt: '숙박비 한도를 찾아라', subagent_type: 'reader' });
 });

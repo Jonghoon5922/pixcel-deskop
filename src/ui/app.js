@@ -73,12 +73,13 @@ const LABEL = {
   edit_file: (a) => `파일 고치기: ${a.path || ''}`,
   run_command: (a) => `명령 실행: ${String(a.command || '').split('\n')[0].slice(0, 60)}`,
   web_fetch: (a) => `웹 가져오기: ${a.url || ''}`,
+  run_agent: (a) => `하위 작업: ${a.description || ''}${a.agent && a.agent !== 'general' ? ` (${a.agent})` : ''}`,
   use_skill: (a) => `스킬: ${a.name || ''}${a.file ? ` · ${a.file}` : ''}`,
   save_memory: (a) => `기억하기: ${a.text || ''}`,
   delete_memory: (a) => `기억 지우기: ${a.text || ''}`,
 };
 // 무언가를 바꾸거나 밖으로 나가는 내장 도구. 입력값을 펼쳐 볼 수 있게 하고, 캐릭터는 망치질을 한다
-const ACTION = new Set(['write_file', 'edit_file', 'run_command', 'web_fetch']);
+const ACTION = new Set(['write_file', 'edit_file', 'run_command', 'web_fetch', 'run_agent']);
 const toolLabel = (name, args, label) => label || (Object.hasOwn(LABEL, name) ? LABEL[name](args || {}) : `알 수 없는 도구: ${name}`);
 
 function addTool(id, name, args, label) {
@@ -95,7 +96,9 @@ function endTool(m) {
   const row = toolRows.get(m.tool_call_id) || addTool(m.tool_call_id, m._name, toolArgs.get(m.tool_call_id), m._label);
   row.className = m._ok ? '' : 'fail';
   row.querySelector('.got').textContent = m._summary || '';
-  row.querySelector('pre').textContent = row.dataset.args ? `입력:\n${row.dataset.args}\n\n결과:\n${m.content}` : m.content;
+  // 하위 에이전트는 무엇을 했는지 먼저 보여 준다
+  const steps = m._steps?.length ? `한 일:\n${m._steps.map((x) => `- ${toolLabel(x.name, x.args, x.label)}${x.summary ? ` (${x.summary})` : ''}`).join('\n')}\n\n` : '';
+  row.querySelector('pre').textContent = row.dataset.args ? `입력:\n${row.dataset.args}\n\n${steps}결과:\n${m.content}` : steps + m.content;
 }
 
 /** 외부 도구를 실행해도 되는지 묻는다. 모델이 정한 입력값을 빠짐없이 보여 준다 */
@@ -120,7 +123,7 @@ function addApproval(a) {
   const box = el('div', 'approve');
   box.dataset.id = a.id;
   const [what, body] = approvalBody(a);
-  box.append(el('b', '', a.builtin ? '이 작업을 실행할까요?' : '이 도구를 실행할까요?'), el('p', '', what), body);
+  box.append(el('b', '', a.builtin ? '이 작업을 실행할까요?' : '이 도구를 실행할까요?'), el('p', '', a.agent ? `하위 작업 "${a.agent}"의 요청 · ${what}` : what), body);
   const row = el('div', 'row');
   const answers = [['once', '이번만 허용', 'btn primary'], ['always', a.builtin ? '이 도구는 항상 허용' : '항상 허용', 'btn'], ['deny', '거부', 'quiet danger']].filter(([k]) => !(k === 'always' && a.noAlways));
   for (const [answer, text, cls] of answers) {
@@ -405,6 +408,11 @@ window.pixel.onAgent(async (e) => {
     if (e.message._reasoning && !live?.think) addThink(e.message._reasoning);
     finishAnswer(e.message, live?.box);
     live = null;
+  } else if (e.type === 'sub-step') {
+    const row = toolRows.get(e.parent);
+    const what = toolLabel(e.name, e.args, e.label);
+    if (row) row.querySelector('.got').textContent = `→ ${what}`;
+    say(`하위 작업: ${what}`, 'type');
   } else if (e.type === 'skill') {
     append(el('div', 'ctx-note', `스킬 적용: ${e.name}`));
   } else if (e.type === 'context') {
@@ -853,7 +861,21 @@ $('context').onclick = async () => {
 };
 
 const SOURCE_TEXT = { 앱: '앱', 폴더: '열린 폴더', 'Claude Code': 'Claude Code' };
+function renderAgents(st) {
+  const box = $('agent-list');
+  box.replaceChildren();
+  const rows = [{ name: 'general', description: '기본 하위 에이전트. 지금 대화와 같은 도구를 씁니다.', source: '내장' }, ...st.agents];
+  for (const x of rows) {
+    const row = el('div', 'tool');
+    const info = el('div');
+    info.append(el('b', '', x.name), el('span', '', x.description || '(설명 없음)'));
+    info.title = [x.file, x.tools ? `도구: ${x.tools.join(', ')}` : ''].filter(Boolean).join('\n');
+    row.append(info, el('small', 'src', x.tools ? `도구 ${x.tools.length}개 · ${SOURCE_TEXT[x.source] || x.source}` : SOURCE_TEXT[x.source] || x.source));
+    box.append(row);
+  }
+}
 function renderSkills(st) {
+  renderAgents(st);
   const box = $('skill-list');
   box.replaceChildren();
   $('skill-claude').checked = st.claude;
@@ -883,6 +905,7 @@ $('skill-claude').onchange = async () => {
   skillCache.at = 0;
 };
 $('skill-open').onclick = () => ask('skillOpen').catch((e) => mcpPreview(e.message, 'bad'));
+$('agent-open').onclick = () => ask('skillOpen', 'agents').catch((e) => mcpPreview(e.message, 'bad'));
 
 $('tools').onclick = async () => {
   renderBuiltin(await ask('builtinState'));

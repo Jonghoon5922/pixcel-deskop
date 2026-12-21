@@ -45,6 +45,13 @@ const llm = await fakeLlm((b) => {
     if (done < 2) return { calls: [['fake__move_file', { from: `보고서${done + 1}.docx`, to: '보관/' }]] };
     return { text: '옮겼습니다.' };
   }
+  if (b.messages[0].content.includes('하위 에이전트("')) {
+    if (last.role === 'tool') return { text: `조사 결과: ${asked.slice(0, 10)}` };
+    return { calls: [['list_files', {}]] };
+  }
+  if (asked.includes('나눠서')) {
+    return last.role === 'tool' ? { text: '두 가지를 모두 조사했습니다.' } : { calls: [['run_agent', { description: '규정 조사', prompt: '규정 폴더를 조사하라' }], ['run_agent', { description: '회의록 조사', prompt: '회의록을 조사하라' }]] };
+  }
   if (asked.startsWith('/trip-report')) return { text: '양식대로 정리했습니다.' };
   if (asked.includes('기억해')) return last.role === 'tool' ? { text: '기억해 두겠습니다.' } : { calls: [['save_memory', { text: '사용자는 총무팀 소속' }]] };
   if (asked.includes('모델 목록')) {
@@ -291,7 +298,7 @@ try {
   assert.match(await js(`document.getElementById('log').innerText`), /목록: qwen-test/);
 
   await click('#tools');
-  await until(`document.getElementById('mcp-dlg').open && document.querySelectorAll('#builtin-list select').length === 5`, '내장 도구 설정');
+  await until(`document.getElementById('mcp-dlg').open && document.querySelectorAll('#builtin-list select').length === 6`, '내장 도구 설정');
   await js(`{ const s = document.querySelector('#builtin-list select'); s.value = 'auto'; s.dispatchEvent(new Event('change')); }`);
   await sleep(300);
   assert.match(await fs.readFile(path.join(data, 'settings.json'), 'utf8'), /"write_file": "auto"/);
@@ -343,6 +350,19 @@ try {
   assert.match(skillMsg, /^\/trip-report 3월 부산\n\n<skill name="trip-report">[\s\S]*보고서 대상: 3월 부산/);
   assert.match(llm.requests.at(-1).body.messages[0].content, /- trip-report: 출장 보고서를/);
   await shot('20-스킬');
+
+  // 하위 에이전트: 두 일을 동시에 맡기고, 한 일을 펼쳐 볼 수 있으며, 대화 기록이 따로 저장된다
+  await click('#new-chat');
+  await type('input', '규정과 회의록을 나눠서 조사해 줘');
+  await click('#submit');
+  await until(`document.getElementById('status').textContent === '다 했습니다'`, '하위 에이전트 답변 끝');
+  const subRows = await js(`[...document.querySelectorAll('#log details:not(.think)')].map((d) => d.querySelector('.what').textContent + ':' + d.querySelector('.got').textContent)`);
+  assert.deepEqual(subRows, ['하위 작업: 규정 조사:도구 1회', '하위 작업: 회의록 조사:도구 1회']);
+  await js(`document.querySelector('#log details:not(.think)').open = true`);
+  assert.match(await js(`document.querySelector('#log details pre').textContent`), /한 일:\n- 폴더 보기: 맨 위 \(\d+개\)[\s\S]*결과:\n조사 결과: 규정 폴더를/);
+  await shot('21-하위에이전트');
+  const subChat = (await fs.readdir(path.join(data, 'conversations'), { withFileTypes: true })).find((d) => d.isDirectory());
+  assert.equal((await fs.readdir(path.join(data, 'conversations', subChat.name, 'subagents'))).length, 2, '하위 에이전트 대화를 따로 저장한다');
 
   await cdp('Emulation.setDeviceMetricsOverride', { width: 720, height: 520, deviceScaleFactor: 1, mobile: false });
   await sleep(200);

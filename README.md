@@ -7,6 +7,7 @@ npm install
 npm start        # 앱 실행
 npm test         # 핵심부 테스트
 node tests/app-check.mjs [화면을 저장할 폴더]   # 실제 앱을 가짜 LLM 서버로 점검
+npx electron tests/live-check.mjs [시나리오]    # 앱에 등록한 실제 LLM으로 점검(설정은 읽기만 한다)
 ```
 
 ## vLLM 서버 준비
@@ -30,6 +31,7 @@ vllm serve <모델> --enable-auto-tool-choice --tool-call-parser <파서>
 | `web_fetch` | 웹 페이지를 가져와 글로 바꾼다. 폴더를 열지 않아도 쓴다 | 매번 확인 |
 | `save_memory`, `delete_memory` | 다음 대화에서도 쓸 기억을 남기거나 지운다 | 바로 실행 |
 | `use_skill` | 스킬의 본문이나 스킬 폴더의 파일을 읽는다. 스킬이 있을 때만 넘긴다 | 바로 실행 |
+| `run_agent` | 하위 에이전트에게 일을 맡기고 결과만 받는다 | 바로 실행 |
 
 - **도구와 훅** 창에서 작업 도구마다 **매번 확인**, **자동 허용**, **사용 안 함**을 고른다. 명령 실행은 승인 창에서 "항상 허용"을 주지 않는다.
 - 파일 도구는 연 폴더 밖이나 인증 정보로 보이는 파일(`.env`, `.pem` 등)을 다루지 않는다. 명령 실행은 폴더 제한을 받지 않으므로 승인할 때 명령을 꼭 읽는다.
@@ -65,6 +67,25 @@ description: 출장 보고서를 회사 양식으로 정리한다. 출장 내역
 - 머리말의 `disable-model-invocation: true`는 사람만 부르게 하고, `user-invocable: false`는 `/` 목록에서 뺀다. `allowed-tools`는 읽지 않는다. 스킬이 있어도 승인 규칙은 그대로다.
 - **도구와 훅** 창에서 스킬마다 끄고 켠다. 훅에는 `Skill`(입력 `skill`, `file`)로 나간다.
 
+## 하위 에이전트
+
+모델이 `run_agent`로 일을 나누어 맡긴다. 하위 에이전트는 빈 대화에서 같은 모델과 도구로 일하고, 마지막 답만 돌려준다.
+
+- 한 번에 나온 `run_agent` 호출은 동시에 진행한다(최대 4개). 결과는 호출한 순서대로 받는다.
+- 하위 에이전트는 다시 맡기지 않고, 기억을 남기지 않으며, 도구를 15번까지 쓴다. 파일을 바꾸는 도구는 하위 에이전트가 불러도 사용자에게 승인을 받는다. 승인 창에는 어느 하위 작업의 요청인지 함께 보여 준다.
+- 역할을 정한 에이전트는 Claude Code와 같은 형식의 `.md` 파일로 둔다. 앱의 `agents` 폴더나 열린 폴더의 `.claude/agents`에서 읽는다. `tools`에는 픽셀 이름(`read_document`)이나 Claude Code 이름(`Read`)을 쉼표로 적는다. `model`은 아직 읽지 않는다.
+
+  ```markdown
+  ---
+  name: reader
+  description: 문서만 읽고 숫자를 그대로 옮기는 에이전트
+  tools: Read, Grep, LS
+  ---
+  문서를 읽고 숫자와 근거 위치를 그대로 옮긴다.
+  ```
+- 하위 에이전트의 대화는 `conversations/<대화 ID>/subagents/<에이전트 ID>.json`에 따로 저장한다. Claude Code와 같은 자리라서 PixelCrew가 일하는 하위 에이전트 수를 셀 수 있다.
+- 훅: `run_agent`는 `Agent`(입력 `description`, `prompt`, `subagent_type`)로 나간다. 하위 에이전트가 시작하고 끝날 때 `SubagentStart`, `SubagentStop`(공통 값과 `agent_id`, `agent_type`, matcher는 에이전트 종류)을 보내고, 하위 에이전트 안의 도구 훅에도 `agent_id`, `agent_type`을 붙인다.
+
 ## MCP 도구 추가
 
 왼쪽 아래의 **도구와 훅**을 누르고, MCP 서버 안내문에 있는 설정을 그대로 붙여 넣는다. `{"mcpServers": {...}}` 전체, `"이름": {...}` 한 줄, `{"command": ...}` 모두 받는다.
@@ -95,6 +116,8 @@ description: 출장 보고서를 회사 양식으로 정리한다. 출장 내역
 | `PostToolUseFailure` | 도구가 실패했거나 사용자가 거부·중단했을 때 | 위 값과 `error`, `is_interrupt` |
 | `Notification` | 승인을 기다릴 때 | `message`, `notification_type: "permission_prompt"` |
 | `Stop` | 답변을 마쳤을 때 | `stop_hook_active`, `pixel_usage` |
+| `SubagentStart` | 하위 에이전트가 시작할 때 | `agent_id`, `agent_type` |
+| `SubagentStop` | 하위 에이전트가 끝날 때 | `agent_id`, `agent_type`, `stop_hook_active` |
 | `SessionEnd` | 대화를 지우거나 앱을 끌 때 | `reason` (`clear`, `prompt_input_exit`) |
 
 - 공통 값: `hook_event_name`, `session_id`(대화 ID), `transcript_path`(대화 JSON 파일), `cwd`(연 폴더, 없으면 홈 폴더), `permission_mode`, `app: "pixel-desktop"`, `model`
@@ -111,6 +134,7 @@ description: 출장 보고서를 회사 양식으로 정리한다. 출장 내역
   | `run_command` | `Bash` | `command`, `timeout`(밀리초) |
   | `web_fetch` | `WebFetch` | `url` |
   | `use_skill` | `Skill` | `skill`, `file` |
+  | `run_agent` | `Agent` | `description`, `prompt`, `subagent_type` |
 - MCP 도구의 `tool_name`은 Claude Code처럼 `mcp__서버__도구`다. `matcher`는 정규식이며 전체 일치로 본다.
 - `run_command`가 0이 아닌 종료 코드로 끝나면 `PostToolUseFailure`로 보낸다.
 - 종료 코드 2는 막는다(표준 오류가 이유). JSON 출력의 `decision: "block"`, `continue: false`, `hookSpecificOutput.permissionDecision`(`allow`·`deny`·`ask`), `updatedInput`, `additionalContext`를 읽는다.
@@ -132,7 +156,7 @@ description: 출장 보고서를 회사 양식으로 정리한다. 출장 내역
 | 프로그램 | 상태 |
 |---|---|
 | 가짜 OpenAI 호환 서버 | 확인됨 |
-| vLLM | 대화, 생각 과정 분리, tool 호출(폴더 보기) 확인됨(2026-12-21). 문서 읽기는 아직 확인하지 않음 |
+| vLLM | 대화, 생각 과정 분리, tool 호출 확인됨. `tests/live-check.mjs`로 문서 읽기, 파일 고치기, MCP 도구, 기억, 하위 에이전트(2개 동시), 스킬을 확인했다(2026-12-21, muse-glimmer-1.5-30b) |
 | Ollama, SGLang, llama.cpp, LM Studio | 아직 확인하지 않음 |
 
-MCP 서버는 가짜 서버(`tests/fake-mcp.js`), 공식 파일 서버(`npx @modelcontextprotocol/server-filesystem`), 토큰빌(`tokenbill-mcp`)에 연결해 도구 목록을 받았다. 토큰빌은 `list_tasks`를 실제로 호출했다(2026-12-21). 실제 vLLM 모델이 MCP 도구를 고르는 것은 아직 확인하지 않았다.
+MCP 서버는 가짜 서버(`tests/fake-mcp.js`), 공식 파일 서버(`npx @modelcontextprotocol/server-filesystem`), 토큰빌(`tokenbill-mcp`)에 연결해 도구 목록을 받았다. 토큰빌은 `list_tasks`를 실제로 호출했다(2026-12-21). 실제 vLLM 모델이 MCP 도구를 고르는 것도 확인했다(가짜 MCP 서버의 echo).

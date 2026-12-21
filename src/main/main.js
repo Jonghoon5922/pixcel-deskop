@@ -11,7 +11,7 @@ import { McpServer, McpError, commandLine, parseConfig, toolset } from '../core/
 import { EVENTS, HookConfigError, parseHooks, runHooks } from '../core/hooks.js';
 import { CHOICES, modeOf } from '../core/tools.js';
 import { loadInstructions, Memory, MemoryError, INSTRUCTION_FILES } from '../core/context.js';
-import { scanSkills, skillBody, slashOf } from '../core/skills.js';
+import { scanSkills, scanAgents, skillBody, slashOf } from '../core/skills.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PAGE = path.join(HERE, '../ui/index.html');
@@ -189,9 +189,25 @@ function skillDirs(folder) {
 }
 const skillsFor = (folder) => scanSkills(skillDirs(folder), { off: store.settings.skillsOff });
 
+// 하위 에이전트 종류: 앱의 agents 폴더와 열린 폴더의 .claude/agents (Claude Code 개인 스킬을 켰으면 ~/.claude/agents 도)
+const appAgentsDir = () => path.join(app.getPath('userData'), 'agents');
+function agentsFor(folder) {
+  const dirs = [{ dir: appAgentsDir(), source: '앱' }];
+  if (folder) dirs.push({ dir: path.join(folder, '.claude', 'agents'), source: '폴더' });
+  if (store.settings.claudeSkills) dirs.push({ dir: path.join(os.homedir(), '.claude', 'agents'), source: 'Claude Code' });
+  return scanAgents(dirs);
+}
+
 async function skillState() {
   const folder = state().lastFolder;
-  return { dir: appSkillsDir(), folder, claude: Boolean(store.settings.claudeSkills), skills: (await skillsFor(folder)).map(({ dir, ...x }) => ({ ...x, path: dir })) };
+  return {
+    dir: appSkillsDir(),
+    agentsDir: appAgentsDir(),
+    folder,
+    claude: Boolean(store.settings.claudeSkills),
+    skills: (await skillsFor(folder)).map(({ dir, ...x }) => ({ ...x, path: dir })),
+    agents: (await agentsFor(folder)).map(({ prompt, ...x }) => x),
+  };
 }
 
 // ---------- 훅 ----------
@@ -330,6 +346,10 @@ async function runChat(chat, profile, isNew) {
       memoryText: mem.text,
       memory: memoryOn() ? memory : null,
       skills,
+      agents: modeOf('run_agent', store.settings.builtin) === 'off' ? null : await agentsFor(chat.folder),
+      saveSub: (agentId, data) => {
+        if (chats.get(chat.id) === chat) store.saveSub(chat.id, agentId, data);
+      },
     });
     chat.usage = { input: (chat.usage?.input || 0) + r.usage.input, output: (chat.usage?.output || 0) + r.usage.output };
     end = { type: 'end', status: r.status, usage: chat.usage, reason: r.reason };
@@ -491,9 +511,10 @@ function registerIpc() {
     return skillState();
   });
 
-  handle('skill-open', async () => {
-    fs.mkdirSync(appSkillsDir(), { recursive: true });
-    const err = await shell.openPath(appSkillsDir());
+  handle('skill-open', async (which) => {
+    const dir = which === 'agents' ? appAgentsDir() : appSkillsDir();
+    fs.mkdirSync(dir, { recursive: true });
+    const err = await shell.openPath(dir);
     if (err) throw new Error(err);
   });
 

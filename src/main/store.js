@@ -47,6 +47,14 @@ export class Store {
     return path.join(this.chatDir, `${id}.json`);
   }
 
+  /** 하위 에이전트의 대화. Claude Code 처럼 <대화 파일 이름>/subagents/ 에 둔다(PixelCrew 가 일하는 하위 에이전트 수를 셀 수 있게) */
+  saveSub(id, agentId, data) {
+    if (!/^[0-9a-f]{8}$/.test(agentId)) return;
+    const dir = path.join(this.chatDir, id, 'subagents');
+    fs.mkdirSync(dir, { recursive: true });
+    writeJson(path.join(dir, `${agentId}.json`), { ...data, saved: Date.now() });
+  }
+
   list() {
     return [...this.index.values()].sort((a, b) => b.updated - a.updated);
   }
@@ -63,6 +71,7 @@ export class Store {
 
   remove(id) {
     fs.rmSync(this.file(id), { force: true });
+    fs.rmSync(path.join(this.chatDir, id), { recursive: true, force: true });
     this.index.delete(id);
   }
 }
