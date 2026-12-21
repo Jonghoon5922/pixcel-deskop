@@ -10,6 +10,7 @@ import { runAgent } from '../core/agent.js';
 import { McpServer, McpError, commandLine, parseConfig, toolset } from '../core/mcp.js';
 import { EVENTS, HookConfigError, parseHooks, runHooks } from '../core/hooks.js';
 import { CHOICES, modeOf } from '../core/tools.js';
+import { loadInstructions, Memory, MemoryError, INSTRUCTION_FILES } from '../core/context.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PAGE = path.join(HERE, '../ui/index.html');
@@ -21,6 +22,7 @@ app.setAppUserModelId('local.pixel-desktop');
 
 let win = null;
 let store;
+let memory;
 const chats = new Map(); // 열어 본 대화. 실행 중인 대화와 화면이 같은 객체를 쓴다
 const running = new Map(); // 대화 ID → AbortController
 const servers = new Map(); // MCP 설정 ID → McpServer
@@ -137,6 +139,42 @@ function askApproval(chat, info, signal) {
 const NO_ALWAYS = new Set(['run_command']);
 const builtinState = () => Object.entries(CHOICES).map(([name, c]) => ({ name, title: c.title, mode: modeOf(name, store.settings.builtin) }));
 
+// ---------- 지침과 기억 ----------
+
+const userInstructionsFile = () => path.join(app.getPath('userData'), 'instructions.md');
+function userInstructions() {
+  try {
+    return fs.readFileSync(userInstructionsFile(), 'utf8');
+  } catch {
+    return '';
+  }
+}
+const memoryOn = () => modeOf('save_memory', store.settings.builtin) !== 'off';
+const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, Math.floor(n)));
+
+/** 대화 하나를 시작할 때 넣을 지침과 기억. 문맥이 짧은 모델은 적게 넣는다 */
+async function contextFor(chat, profile) {
+  const tokens = profile?.contextTokens || 32_768;
+  const ins = await loadInstructions({ root: chat.folder, userText: userInstructions(), maxChars: clamp(tokens * 0.15, 1500, 20_000) });
+  const mem = memoryOn() ? await memory.prompt(chat.folder, clamp(tokens * 0.08, 800, 6000)) : { text: '', count: 0 };
+  return { ins, mem };
+}
+
+async function contextState() {
+  const folder = state().lastFolder;
+  const found = folder ? await loadInstructions({ root: folder, maxChars: 1e9 }) : { files: [], notes: [] };
+  return {
+    userFile: userInstructionsFile(),
+    userText: userInstructions(),
+    fileNames: INSTRUCTION_FILES.map((n) => n.split(path.sep).join('/')),
+    folder,
+    files: found.files.map((f) => ({ path: f.path, chars: f.chars })),
+    notes: found.notes,
+    memoryOn: memoryOn(),
+    memory: { user: await memory.read('user'), folder: folder ? await memory.read('folder', folder) : null },
+  };
+}
+
 // ---------- 훅 ----------
 
 const hooksFile = () => path.join(app.getPath('userData'), 'hooks.json');
@@ -211,6 +249,8 @@ function state() {
     running: [...running.keys()],
     mcpReady: mcpState().filter((m) => m.status === 'ready').length,
     hookCount: hookState().count,
+    hasInstructions: Boolean(userInstructions().trim()),
+    memoryCount: memoryOn() ? (fs.existsSync(memory.file('user')) ? fs.readFileSync(memory.file('user'), 'utf8').split('\n').filter((l) => l.startsWith('- ')).length : 0) : -1,
     mcpCount: mcpConfigs().length,
   };
 }
@@ -240,6 +280,8 @@ async function runChat(chat, profile, isNew) {
       prompt._blocked = sub.block || sub.stop;
       throw Object.assign(new Error(`훅이 이 요청을 막았습니다: ${prompt._blocked}`), { kind: 'hook' });
     }
+    const { ins, mem } = await contextFor(chat, profile);
+    if (ins.files.length || mem.count || ins.notes.length) emit({ type: 'context', files: ins.files.map((f) => f.label), memories: mem.count, notes: ins.notes, cut: ins.cut });
     const r = await runAgent({
       client: clientFor(profile, decryptKey(profile)),
       caps: profile.caps || {},
@@ -256,6 +298,9 @@ async function runChat(chat, profile, isNew) {
       hook,
       modes: store.settings.builtin,
       fetch: chromiumFetch,
+      instructions: ins.text,
+      memoryText: mem.text,
+      memory: memoryOn() ? memory : null,
     });
     chat.usage = { input: (chat.usage?.input || 0) + r.usage.input, output: (chat.usage?.output || 0) + r.usage.output };
     end = { type: 'end', status: r.status, usage: chat.usage, reason: r.reason };
@@ -398,6 +443,28 @@ function registerIpc() {
 
   handle('builtin-state', () => builtinState());
 
+  handle('context-state', () => contextState());
+
+  handle('instructions-save', async (text) => {
+    const body = String(text ?? '').trim();
+    if (body.length > 20_000) throw new Error('내 지침은 20,000자까지 저장합니다.');
+    if (body) fs.writeFileSync(userInstructionsFile(), `${body}\n`);
+    else fs.rmSync(userInstructionsFile(), { force: true });
+    return contextState();
+  });
+
+  // 폴더 기억은 화면이 보낸 경로가 아니라 지금 고른 폴더에만 쓴다
+  handle('memory-save', async ({ scope, text }) => {
+    const folder = state().lastFolder;
+    if (scope === 'folder' && !folder) throw new Error('열린 폴더가 없습니다.');
+    try {
+      await memory.write(scope === 'folder' ? 'folder' : 'user', folder, text);
+    } catch (e) {
+      throw new Error(e instanceof MemoryError ? e.message : `저장하지 못했습니다: ${e.message}`);
+    }
+    return contextState();
+  });
+
   handle('builtin-mode', ({ tool, mode }) => {
     if (Object.hasOwn(CHOICES, tool) && ['off', 'ask', 'auto'].includes(mode)) {
       store.settings.builtin = { ...store.settings.builtin, [tool]: mode };
@@ -504,6 +571,7 @@ else {
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
     store = new Store(app.getPath('userData'));
+    memory = new Memory(path.join(app.getPath('userData'), 'memory'));
     registerIpc();
     createWindow();
     for (const c of mcpConfigs()) if (c.enabled) startServer(c);

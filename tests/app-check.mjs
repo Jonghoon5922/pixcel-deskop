@@ -17,6 +17,7 @@ const base = await fs.mkdtemp(path.join(os.tmpdir(), 'pixel-app-'));
 const data = path.join(base, 'data');
 const work = path.join(base, '총무팀 문서');
 await makeFixtures(work);
+await fs.writeFile(path.join(work, 'AGENTS.md'), '총무팀 폴더 규칙: 금액에는 단위를 붙인다');
 await fs.mkdir(data);
 await fs.writeFile(path.join(data, 'settings.json'), JSON.stringify({ lastFolder: work }));
 if (shots) await fs.mkdir(shots, { recursive: true });
@@ -42,6 +43,7 @@ const llm = await fakeLlm((b) => {
     if (done < 2) return { calls: [['fake__move_file', { from: `보고서${done + 1}.docx`, to: '보관/' }]] };
     return { text: '옮겼습니다.' };
   }
+  if (asked.includes('기억해')) return last.role === 'tool' ? { text: '기억해 두겠습니다.' } : { calls: [['save_memory', { text: '사용자는 총무팀 소속' }]] };
   if (asked.includes('모델 목록')) {
     return last.role === 'tool' ? { text: `목록: ${last.content.includes('qwen-test') ? 'qwen-test' : '없음'}` } : { calls: [['web_fetch', { url: `http://127.0.0.1:${llmPort()}/v1/models` }]] };
   }
@@ -285,12 +287,36 @@ try {
   assert.match(await js(`document.getElementById('log').innerText`), /목록: qwen-test/);
 
   await click('#tools');
-  await until(`document.querySelectorAll('#builtin-list select').length === 4`, '내장 도구 설정');
+  await until(`document.querySelectorAll('#builtin-list select').length === 5`, '내장 도구 설정');
   await js(`{ const s = document.querySelector('#builtin-list select'); s.value = 'auto'; s.dispatchEvent(new Event('change')); }`);
   await sleep(300);
   assert.match(await fs.readFile(path.join(data, 'settings.json'), 'utf8'), /"write_file": "auto"/);
   await shot('15-내장도구');
   await click('#mcp-close');
+
+  // 지침과 기억: 폴더의 AGENTS.md 와 내 지침을 적용하고, 모델이 남긴 기억을 다음 대화에 넣는다
+  await click('#context');
+  await until(`document.getElementById('ctx-dlg').open && document.querySelector('#ins-files .tool')`, '지침과 기억 창');
+  assert.match(await js(`document.getElementById('ins-files').innerText`), /AGENTS\.md/);
+  await type('ins-text', '답은 존댓말로 짧게');
+  await click('#ins-save');
+  await until(`document.getElementById('ins-result').textContent.includes('저장했습니다')`, '내 지침 저장');
+  await type('mem-user', '- 엑셀 파일을 자주 씀');
+  await click('#mem-save');
+  await until(`document.getElementById('mem-result').textContent.includes('저장했습니다')`, '기억 저장');
+  await shot('16-지침과기억');
+  await click('#ctx-close');
+  assert.match(await js(`document.getElementById('context').textContent`), /내 지침 있음 · 기억 1개/);
+  await click('#new-chat');
+  await type('input', '나는 총무팀이야. 기억해 줘');
+  await click('#submit');
+  await until(`document.getElementById('status').textContent === '다 했습니다'`, '기억 답변 끝');
+  assert.match(await js(`document.querySelector('.ctx-note').textContent`), /지침: 내 지침, .*AGENTS\.md · 기억 1개/);
+  const sys = llm.requests.at(-2).body.messages[0].content;
+  assert.match(sys, /답은 존댓말로 짧게[\s\S]*금액에는 단위를 붙인다[\s\S]*엑셀 파일을 자주 씀/);
+  assert.match(await fs.readFile(path.join(data, 'memory', 'user.md'), 'utf8'), /- 사용자는 총무팀 소속/);
+  assert.match(await js(`document.getElementById('context').textContent`), /기억 2개/);
+  await shot('17-기억');
 
   await cdp('Emulation.setDeviceMetricsOverride', { width: 720, height: 520, deviceScaleFactor: 1, mobile: false });
   await sleep(200);

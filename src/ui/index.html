@@ -10,6 +10,7 @@
   <aside>
     <button id="new-chat" class="btn">새 대화</button>
     <nav id="chats" aria-label="대화 목록"></nav>
+    <button id="context" class="server" title="지침과 기억"></button>
     <button id="tools" class="server" title="MCP 도구와 훅 설정"></button>
     <button id="server" class="server" title="LLM 연결 설정"></button>
   </aside>
@@ -113,6 +114,38 @@
       <summary><span>최근 실행 기록</span></summary>
       <div id="hook-log"></div>
     </details>
+  </dialog>
+
+  <dialog id="ctx-dlg" class="wide" aria-labelledby="ctx-title">
+    <div class="dlg-head">
+      <h2 id="ctx-title">지침과 기억</h2>
+      <button type="button" id="ctx-close" class="quiet">닫기</button>
+    </div>
+
+    <h3 class="sub">내 지침</h3>
+    <p class="note">모든 대화에 적용됩니다. 답하는 방식, 자주 쓰는 용어, 지켜야 할 규칙을 적어 두세요.</p>
+    <textarea id="ins-text" rows="6" placeholder="예: 답은 표로 정리해 줘. 금액은 원 단위로 쓰고, 근거 파일을 꼭 밝혀 줘."></textarea>
+    <div class="actions">
+      <span id="ins-result" class="grow small" role="status"></span>
+      <button type="button" id="ins-save" class="btn">지침 저장</button>
+    </div>
+
+    <h3 class="sub">폴더 지침</h3>
+    <p class="note">폴더를 열면 그 폴더와 위 폴더들에 있는 <span id="ins-names"></span> 파일을 읽어 함께 적용합니다. 파일 안에 <code>@파일.md</code>를 쓰면 그 파일도 가져옵니다.</p>
+    <div id="ins-files"></div>
+
+    <h3 class="sub">기억</h3>
+    <p class="note" id="mem-note"></p>
+    <label for="mem-user">사용자에 관한 기억 <small>모든 대화에 적용</small></label>
+    <textarea id="mem-user" rows="5" spellcheck="false"></textarea>
+    <div id="mem-folder-box">
+      <label for="mem-folder">이 폴더에 관한 기억 <small id="mem-folder-name"></small></label>
+      <textarea id="mem-folder" rows="4" spellcheck="false"></textarea>
+    </div>
+    <div class="actions">
+      <span id="mem-result" class="grow small" role="status"></span>
+      <button type="button" id="mem-save" class="btn">기억 저장</button>
+    </div>
   </dialog>
 
   <script src="../../node_modules/marked/lib/marked.umd.js"></script>

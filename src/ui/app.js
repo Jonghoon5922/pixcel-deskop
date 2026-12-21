@@ -51,6 +51,16 @@ function addUser(text, blocked) {
   append(row, true);
   if (blocked) addHookNote(`훅이 이 요청을 막았습니다: ${blocked}`);
 }
+/** 이번 답변에 적용한 지침 파일과 기억을 알려 준다. 폴더에 있던 지침 파일이 모르게 적용되지 않도록 한다 */
+function addContextNote(e) {
+  const names = e.files.map((f) => (f === '내 지침' ? f : f.split(/[\\/]/).slice(-2).join('/')));
+  const parts = [];
+  if (names.length) parts.push(`지침: ${names.join(', ')}${e.cut ? ' (길어서 일부 생략)' : ''}`);
+  if (e.memories) parts.push(`기억 ${e.memories}개`);
+  const row = el('div', 'ctx-note', parts.join(' · '));
+  row.title = [...e.files, ...e.notes].join('\n');
+  append(row);
+}
 /** 훅이 모델에게 더 하라고 요청했거나 무언가를 막았을 때 보여 준다 */
 const addHookNote = (text) => append(el('div', 'hook-note', text));
 
@@ -63,6 +73,8 @@ const LABEL = {
   edit_file: (a) => `파일 고치기: ${a.path || ''}`,
   run_command: (a) => `명령 실행: ${String(a.command || '').split('\n')[0].slice(0, 60)}`,
   web_fetch: (a) => `웹 가져오기: ${a.url || ''}`,
+  save_memory: (a) => `기억하기: ${a.text || ''}`,
+  delete_memory: (a) => `기억 지우기: ${a.text || ''}`,
 };
 // 무언가를 바꾸거나 밖으로 나가는 내장 도구. 입력값을 펼쳐 볼 수 있게 하고, 캐릭터는 망치질을 한다
 const ACTION = new Set(['write_file', 'edit_file', 'run_command', 'web_fetch']);
@@ -218,6 +230,12 @@ function renderChrome() {
     nav.append(row);
   }
   if (!state.chats.length) nav.append(el('p', 'empty-list', '나눈 대화가 여기에 쌓입니다.'));
+
+  const ctx = $('context');
+  const ctxParts = [];
+  if (state.hasInstructions) ctxParts.push('내 지침 있음');
+  ctxParts.push(state.memoryCount < 0 ? '기억 꺼짐' : `기억 ${state.memoryCount}개`);
+  ctx.replaceChildren(el('b', '', '지침과 기억'), el('span', '', ctxParts.join(' · ')));
 
   const tools = $('tools');
   const parts = [];
@@ -385,6 +403,8 @@ window.pixel.onAgent(async (e) => {
     if (e.message._reasoning && !live?.think) addThink(e.message._reasoning);
     finishAnswer(e.message, live?.box);
     live = null;
+  } else if (e.type === 'context') {
+    addContextNote(e);
   } else if (e.type === 'tool-start') {
     addTool(e.id, e.name, e.args, e.label);
     say(toolLabel(e.name, e.args, e.label), e.label || ACTION.has(e.name) ? 'hammer' : 'search');
@@ -732,6 +752,58 @@ function renderBuiltin(list) {
   }
 }
 window.pixel.onBuiltin((list) => { if (mcpDlg.open) renderBuiltin(list); });
+
+// ---------- 지침과 기억 ----------
+
+const ctxDlg = $('ctx-dlg');
+function renderContext(c, keep = false) {
+  $('ins-names').textContent = c.fileNames.join(', ');
+  if (!keep) {
+    $('ins-text').value = c.userText;
+    $('mem-user').value = c.memory.user;
+    $('mem-folder').value = c.memory.folder || '';
+  }
+  const box = $('ins-files');
+  box.replaceChildren();
+  if (!c.folder) box.append(el('p', 'note', '열린 폴더가 없습니다.'));
+  else if (!c.files.length) box.append(el('p', 'note', `${c.folder} 와 그 위 폴더에 지침 파일이 없습니다.`));
+  for (const f of c.files) {
+    const row = el('div', 'tool');
+    const info = el('div');
+    info.append(el('b', '', f.path), el('span', '', `${f.chars.toLocaleString('ko')}자`));
+    row.append(info);
+    box.append(row);
+  }
+  for (const n of c.notes) box.append(el('p', 'err', n));
+  $('mem-note').textContent = c.memoryOn
+    ? '픽셀이 대화하다가 기억할 만한 내용을 여기에 남기고, 다음 대화부터 참고합니다. 직접 고치거나 지워도 됩니다. 기억을 끄려면 도구와 훅 창에서 "기억 남기기·지우기"를 사용 안 함으로 바꾸세요.'
+    : '기억이 꺼져 있습니다. 남겨 둔 기억은 대화에 넣지 않습니다. 켜려면 도구와 훅 창에서 "기억 남기기·지우기"를 바꾸세요.';
+  $('mem-folder-box').hidden = !c.folder;
+  $('mem-folder-name').textContent = c.folder || '';
+}
+async function ctxSave(name, arg, out, done) {
+  try {
+    renderContext(await ask(name, arg), true);
+    $(out).textContent = done;
+    $(out).className = 'grow small';
+  } catch (e) {
+    $(out).textContent = e.message;
+    $(out).className = 'grow small bad';
+  }
+  state = await ask('state');
+  renderChrome();
+}
+$('ins-save').onclick = () => ctxSave('instructionsSave', $('ins-text').value, 'ins-result', '저장했습니다. 다음 질문부터 적용합니다.');
+$('mem-save').onclick = async () => {
+  await ctxSave('memorySave', { scope: 'user', text: $('mem-user').value }, 'mem-result', '저장했습니다.');
+  if (!$('mem-folder-box').hidden && !$('mem-result').classList.contains('bad')) await ctxSave('memorySave', { scope: 'folder', text: $('mem-folder').value }, 'mem-result', '저장했습니다.');
+};
+$('ctx-close').onclick = () => ctxDlg.close();
+$('context').onclick = async () => {
+  for (const id of ['ins-result', 'mem-result']) $(id).textContent = '';
+  renderContext(await ask('contextState'));
+  ctxDlg.showModal();
+};
 
 $('tools').onclick = async () => {
   renderBuiltin(await ask('builtinState'));

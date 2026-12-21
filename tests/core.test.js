@@ -12,6 +12,7 @@ import { runTool, parseCall, isSecret, htmlToText, builtinDefs } from '../src/co
 import { runAgent, buildMessages } from '../src/core/agent.js';
 import { McpServer, parseConfig, resultText, toolset, commandLine } from '../src/core/mcp.js';
 import { parseHooks, runHooks } from '../src/core/hooks.js';
+import { loadInstructions, Memory } from '../src/core/context.js';
 
 let base;
 let root;
@@ -518,5 +519,78 @@ test('파일을 바꾸는 도구는 기본으로 승인을 받고, 훅에는 Cla
   assert.deepEqual(events.slice(-2).map((e) => [e.tool_name, e.tool_input.file_path]), [['Write', path.join(root, 'out/a.txt')], ['Edit', path.join(root, 'out/a.txt')]]);
   assert.equal(events.at(-1).tool_input.old_string, '훅이');
   // 사용 안 함으로 둔 도구는 모델에 넘기지 않는다
-  assert.deepEqual(builtinDefs({ root, modes: { run_command: 'off' } }).map((d) => d.function.name), ['list_files', 'find_files', 'search_text', 'read_document', 'write_file', 'edit_file', 'web_fetch']);
+  assert.deepEqual(builtinDefs({ root, modes: { run_command: 'off' } }).map((d) => d.function.name), ['list_files', 'find_files', 'search_text', 'read_document', 'write_file', 'edit_file', 'save_memory', 'delete_memory', 'web_fetch']);
+});
+
+// ---------- 지침과 기억 ----------
+
+test('폴더와 위 폴더의 지침 파일을 위쪽부터 읽고, 폴더 밖 가져오기는 막는다', async () => {
+  const top = path.join(base, 'ins');
+  const sub = path.join(top, '팀', '프로젝트');
+  await fs.mkdir(path.join(sub, '.claude'), { recursive: true });
+  await fs.mkdir(path.join(top, 'docs'), { recursive: true });
+  await fs.writeFile(path.join(top, 'AGENTS.md'), '회사 규칙: 존댓말을 쓴다\n자세한 것은 @docs/용어.md 참고\n`@docs/코드.md` 는 가져오지 않는다\n문의는 kim@example.com');
+  await fs.writeFile(path.join(top, 'docs', '용어.md'), '용어: 출장비는 여비라고 쓴다');
+  await fs.writeFile(path.join(top, 'docs', '코드.md'), '이 글은 들어가면 안 된다');
+  await fs.writeFile(path.join(sub, 'CLAUDE.md'), '프로젝트 규칙: 표로 답한다\n@../../../work-other/outside.txt\n@.env.md');
+  await fs.writeFile(path.join(sub, '.claude', 'CLAUDE.md'), '숨은 폴더의 지침');
+  await fs.writeFile(path.join(sub, '.env.md'), 'SECRET=1');
+  const r = await loadInstructions({ root: sub, userText: '내 규칙: 짧게 답한다' });
+  assert.deepEqual(r.files.map((f) => f.label), ['내 지침', path.join(top, 'AGENTS.md'), path.join(sub, 'CLAUDE.md'), path.join(sub, '.claude', 'CLAUDE.md')]);
+  assert.match(r.text, /회사 규칙[\s\S]*\[가져온 파일: docs\/용어\.md\]\n용어: 출장비는 여비[\s\S]*프로젝트 규칙[\s\S]*숨은 폴더의 지침/);
+  assert.doesNotMatch(r.text, /들어가면 안 된다|밖의 파일|SECRET/);
+  assert.equal(r.notes.length, 2, '가져오지 않은 파일을 알려 준다');
+  // 길면 먼 위 폴더의 지침부터 뺀다
+  const short = await loadInstructions({ root: sub, userText: '내 규칙', maxChars: 180 });
+  assert.deepEqual(short.files.map((f) => f.label)[0], '내 지침');
+  assert.ok(!short.files.some((f) => f.label.endsWith('AGENTS.md')));
+  assert.ok(short.cut);
+  assert.deepEqual((await loadInstructions({})).files, []);
+});
+
+test('기억을 남기고 지우며, 폴더 기억은 폴더마다 따로 둔다', async () => {
+  const m = new Memory(path.join(base, 'mem'));
+  assert.deepEqual(await m.add('user', null, '  보고서는   표로 받기를 좋아함 '), { added: true });
+  assert.deepEqual(await m.add('user', null, '보고서는 표로 받기를 좋아함'), { added: false }, '같은 기억은 두 번 남기지 않는다');
+  await m.add('user', null, '이름은 김철수');
+  await m.add('folder', root, '이 폴더의 규정은 2026년 기준');
+  await assert.rejects(m.add('folder', null, 'x'), /열린 폴더가 없어/);
+  await assert.rejects(m.add('user', null, 'x'.repeat(501)), /500자/);
+  await assert.rejects(m.remove('user', null, String(new Date().getFullYear())), /2개가 맞습니다/);
+  await assert.rejects(m.remove('user', null, '없는 기억'), /그런 기억이 없습니다/);
+  assert.equal(await m.remove('user', null, '김철수'), `이름은 김철수 (${new Date().toLocaleDateString('sv')})`);
+  const p = await m.prompt(root);
+  assert.equal(p.count, 2);
+  assert.match(p.text, /\[사용자에 관한 기억\]\n- 보고서는 표로[\s\S]*\[이 폴더에 관한 기억\]\n- 이 폴더의 규정/);
+  assert.doesNotMatch(p.text, /김철수|<!--|# 픽셀의 기억/);
+  assert.equal((await m.prompt(path.join(base, 'work-other'))).count, 1, '다른 폴더의 기억은 넣지 않는다');
+  // 사용자가 화면에서 자유롭게 고친 글도 그대로 넣는다
+  await m.write('user', null, '회계팀 소속\n- 엑셀을 자주 씀');
+  assert.match((await m.prompt(null)).text, /회계팀 소속\n- 엑셀을 자주 씀/);
+  await m.write('user', null, '');
+  assert.equal((await m.prompt(null)).text, '');
+});
+
+test('지침과 기억을 시스템 프롬프트에 넣고, 모델이 기억 도구를 쓴다', async () => {
+  const m = new Memory(path.join(base, 'mem2'));
+  await m.add('user', null, '답은 짧게');
+  const reply = (b, n) => (n === 1 ? { calls: [['save_memory', { text: '부서는 총무팀', scope: 'folder' }], ['save_memory', { text: 'x', scope: 'team' }]] } : { text: '기억했습니다' });
+  await withLlm(reply, async (llm, client) => {
+    const history = ask('나 총무팀이야. 기억해');
+    const { text } = await m.prompt(root);
+    await runAgent({ client, caps: CAPS, history, root, memory: m, memoryText: text, instructions: '<instructions source="내 지침">\n존댓말\n</instructions>' });
+    const sys = llm.requests[0].body.messages[0].content;
+    assert.match(sys, /사용자가 정한 지침[\s\S]*존댓말[\s\S]*<memory>\n\[사용자에 관한 기억\]\n- 답은 짧게/);
+    assert.match(sys, /save_memory/);
+    const [ok, bad] = history.filter((h) => h.role === 'tool');
+    assert.equal(ok._summary, '기억함');
+    assert.match(bad.content, /user, folder 중 하나/);
+    assert.match(await m.read('folder', root), /- 부서는 총무팀/);
+  });
+  // 기억을 끄면(memory 없음) 기억 도구를 넘기지 않는다
+  await withLlm(() => ({ text: '네' }), async (llm, client) => {
+    await runAgent({ client, caps: CAPS, history: ask('안녕'), root });
+    assert.ok(!llm.requests[0].body.tools.some((t) => t.function.name.includes('memory')));
+    assert.doesNotMatch(llm.requests[0].body.messages[0].content, /save_memory|<memory>/);
+  });
 });

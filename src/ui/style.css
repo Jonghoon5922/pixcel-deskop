@@ -59,6 +59,12 @@ aside h3 { margin: 12px 8px 4px; color: var(--soft); }
 .server span { color: var(--soft); font-size: 12px; }
 .server .warn { color: var(--bad); }
 #tools { padding-bottom: 8px; }
+.ctx-note { margin: 6px 0 2px; font-size: 12px; color: var(--soft); }
+.small { font-size: 13px; color: var(--soft); }
+.small.bad { color: var(--bad); }
+#ins-files { margin-top: 6px; }
+#ins-files .tool { padding-left: 0; }
+#ins-files .err { color: var(--bad); font-size: 13px; margin: 4px 0; }
 
 /* ---------- 오른쪽 ---------- */
 main { display: grid; min-height: 0; grid-template-rows: auto minmax(0, 1fr) auto; min-width: 0; background: var(--paper); }
@@ -180,3 +186,5 @@ input { width: 100%; padding: 8px 10px; background: var(--desk); border: 1px sol
 .result.wait { border-color: var(--beanie); }
 .actions { display: flex; align-items: center; gap: 8px; margin-top: 20px; }
 .grow { flex: 1; }
+#ctx-dlg textarea { display: block; width: 100%; margin-top: 6px; resize: vertical; padding: 8px 10px; background: var(--desk); border: 1px solid var(--line); border-radius: 2px; font: 14px/1.6 var(--body); }
+#ctx-dlg label { display: block; margin-top: 14px; }
