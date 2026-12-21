@@ -186,6 +186,7 @@ dialog h2 { font: 700 24px/32px var(--dot); margin: 0 0 10px; }
 label { display: block; margin: 14px 0 5px; }
 label small { font: 12px var(--body); color: var(--soft); margin-left: 4px; }
 input { width: 100%; padding: 8px 10px; background: var(--desk); border: 1px solid var(--line); border-radius: 2px; font-size: 14px; }
+#f-kind { width: 100%; padding: 8px 10px; background: var(--desk); font-size: 14px; }
 .row { display: flex; gap: 8px; align-items: center; }
 .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .tabs { display: flex; flex-wrap: wrap; gap: 4px; }

@@ -9,6 +9,7 @@ import path from 'node:path';
 import electron from 'electron';
 import { fakeLlm } from './fake-llm.js';
 import { fakeHttpMcp } from './fake-mcp-http.js';
+import { fakeAnthropic } from './fake-anthropic.js';
 import { makeFixtures } from './fixtures.js';
 import { fileURLToPath } from 'node:url';
 
@@ -410,6 +411,50 @@ try {
   await until(`document.getElementById('status').textContent === '다 했습니다'`, '문서 형식 답변 끝');
   assert.equal(await js(`document.querySelectorAll('#log .fail').length`), 0, 'PDF·xlsx 읽기 실패');
   assert.match(await js(`document.getElementById('log').innerText`), /Lodging limit is 120 USD/);
+
+  // Claude API(Anthropic 형식) 연결: 종류를 고르고, 시험하고, 생각과 도구 호출을 거쳐 답한다
+  const claude = await fakeAnthropic((b) => {
+    if (b.tools?.[0]?.name === 'get_office_code') return { calls: [['get_office_code', { office: '서울' }]] };
+    if (b.messages.at(-1).content.some((x) => x.type === 'tool_result')) return { thinking: '규정 폴더가 보인다', text: '클로드가 폴더를 확인했습니다.' };
+    if (!b.tools) return { text: '확인' };
+    return { thinking: '폴더부터 본다', calls: [['list_files', {}]] };
+  });
+  try {
+    await click('#server');
+    await until(`document.getElementById('settings').open`, '연결 창(Claude)');
+    await js(`[...document.querySelectorAll('#profile-tabs button')].at(-1).click()`);
+    await js(`[...document.querySelectorAll('#presets button')].find((b) => b.textContent === 'Claude').click()`);
+    assert.equal(await js(`document.getElementById('f-kind').value`), 'anthropic', 'Claude 버튼은 API 형식을 Anthropic 으로 바꾼다');
+    assert.equal(await js(`document.getElementById('f-url').value`), 'https://api.anthropic.com');
+    assert.match(await js(`document.getElementById('result').textContent`), /Console에서 발급한 API 키/);
+    await type('f-url', claude.url);
+    await type('f-key', 'sk-ant-test');
+    await click('#load-models');
+    await until(`document.getElementById('f-model').value === 'claude-test'`, 'Claude 모델 불러오기');
+    assert.equal(await js(`document.getElementById('f-ctx').value`), '1000000');
+    await click('#test');
+    await until(`document.getElementById('result').textContent.includes('도구 호출도 됩니다')`, 'Claude 연결 시험');
+    await shot('2b-Claude연결');
+    await click('#save');
+    await until(`!document.getElementById('settings').open`, 'Claude 저장');
+    const saved = await fs.readFile(path.join(data, 'settings.json'), 'utf8');
+    assert.match(saved, /"kind":\s*"anthropic"/);
+    assert.ok(!saved.includes('sk-ant-test'), 'Claude API 키를 평문으로 저장하지 않는다');
+
+    await click('#new-chat');
+    await type('input', '클로드로 폴더를 봐 줘');
+    await click('#submit');
+    await until(`document.getElementById('status').textContent === '다 했습니다'`, 'Claude 답변 끝');
+    const log = await js(`document.getElementById('log').innerText`);
+    assert.match(log, /클로드가 폴더를 확인했습니다/);
+    assert.ok(await js(`document.querySelectorAll('#log details.think').length >= 1`), '생각 요약을 보여 준다');
+    const posts = claude.requests.filter((q) => q.body?.messages.some((m) => JSON.stringify(m).includes('클로드로')));
+    assert.equal(posts.length, 2);
+    assert.match(posts[1].body.messages[1].content[0].signature, /^sig-/, '포장된 앱에서도 생각 블록을 서명째 돌려보낸다');
+    await shot('2c-Claude답변');
+  } finally {
+    await claude.close();
+  }
 
   await cdp('Emulation.setDeviceMetricsOverride', { width: 720, height: 520, deviceScaleFactor: 1, mobile: false });
   await sleep(200);

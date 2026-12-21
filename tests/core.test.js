@@ -8,6 +8,8 @@ import { fakeLlm } from './fake-llm.js';
 import { makeFixtures } from './fixtures.js';
 import * as docs from './doc-fixtures.js';
 import { fakeHttpMcp } from './fake-mcp-http.js';
+import { fakeAnthropic } from './fake-anthropic.js';
+import { AnthropicClient, BLOCKS, createClient, normalizeAnthropicUrl, toAnthropic } from '../src/core/anthropic.js';
 import { LlmClient, ThinkSplitter, findProfile, normalizeBaseUrl, probe } from '../src/core/llm.js';
 import http from 'node:http';
 import { runTool, parseCall, isSecret, htmlToText, builtinDefs } from '../src/core/tools.js';
@@ -892,5 +894,130 @@ test('HTTP 훅은 이벤트를 POST 로 보내고 응답 JSON 을 읽으며, asy
     assert.ok(logs.some((x) => x.async && x.code === -1), 'async 명령 훅도 끝나면 기록한다');
   } finally {
     srv.close();
+  }
+});
+
+test('OpenAI 형식 대화를 Claude 형식으로 바꾸고, 받은 원본 블록은 짝이 맞는 것만 다시 보낸다', () => {
+  assert.equal(normalizeAnthropicUrl('https://api.anthropic.com/v1/messages'), 'https://api.anthropic.com');
+  assert.equal(normalizeAnthropicUrl(''), 'https://api.anthropic.com');
+  assert.equal(normalizeAnthropicUrl('http://proxy.local:8080/anthropic/v1'), 'http://proxy.local:8080/anthropic');
+  assert.ok(createClient({ kind: 'anthropic', baseUrl: '', model: 'x' }) instanceof AnthropicClient);
+  assert.ok(createClient({ baseUrl: 'http://a:1/v1', model: 'x' }) instanceof LlmClient);
+
+  const raw = [
+    { type: 'thinking', thinking: '먼저 버린 생각', signature: 's1' },
+    { type: 'tool_use', id: 'toolu_old', name: 'list_files', input: {} },
+    { type: 'fallback', from: { model: 'a' }, to: { model: 'b' } },
+    { type: 'thinking', thinking: '이어서 한 생각', signature: 's2' },
+    { type: 'text', text: '찾아보겠습니다' },
+    { type: 'tool_use', id: 'toolu_1', name: 'read_document', input: { path: 'a.docx' } },
+    { type: 'tool_use', id: 'toolu_skip', name: 'write_file', input: {} },
+  ];
+  const r = toAnthropic([
+    { role: 'system', content: '지침' },
+    { role: 'assistant', content: '앞 대화의 답' },
+    { role: 'user', content: '찾아 줘' },
+    { role: 'assistant', content: '', tool_calls: [{ id: 'chatcmpl-tool.1', type: 'function', function: { name: 'list_files', arguments: '{"path":"규정"}' } }, { id: 'c2', type: 'function', function: { name: 'x', arguments: '깨짐' } }] },
+    { role: 'tool', tool_call_id: 'chatcmpl-tool.1', content: '목록' },
+    { role: 'tool', tool_call_id: 'c2', content: '' },
+    { role: 'assistant', content: '찾아보겠습니다', tool_calls: [{ id: 'toolu_1', type: 'function', function: { name: 'read_document', arguments: '{}' } }], [BLOCKS]: raw },
+    { role: 'tool', tool_call_id: 'toolu_1', content: '본문' },
+    { role: 'user', content: '고마워' },
+  ]);
+  assert.equal(r.system, '지침');
+  assert.deepEqual(r.messages.map((m) => m.role), ['user', 'assistant', 'user', 'assistant', 'user', 'assistant', 'user'], '같은 역할은 합치고 첫 메시지는 user');
+  assert.deepEqual(r.messages[3].content, [
+    { type: 'tool_use', id: 'chatcmpl-tool_1', name: 'list_files', input: { path: '규정' } },
+    { type: 'tool_use', id: 'c2', name: 'x', input: {} },
+  ]);
+  assert.deepEqual(r.messages[4].content.map((b) => [b.type, b.tool_use_id, b.content]), [['tool_result', 'chatcmpl-tool_1', '목록'], ['tool_result', 'c2', '(빈 결과)']]);
+  assert.deepEqual(r.messages[5].content.map((b) => b.type + (b.signature || b.id || '')), ['fallback', 'thinkings2', 'text', 'tool_usetoolu_1'], '경계 앞의 생각·호출과 결과 없는 호출은 뺀다');
+  assert.deepEqual(r.messages[6].content.map((b) => b.type), ['tool_result', 'text'], '도구 결과가 먼저, 다음 질문은 뒤에 합친다');
+});
+
+test('Claude 연결로 생각과 도구 호출을 스트리밍하고, 생각 블록을 서명째 다시 보낸다', async () => {
+  const api = await fakeAnthropic((b) => {
+    if (b.messages.at(-1).content.some((x) => x.type === 'tool_result')) return { thinking: '목록을 보니 규정 폴더가 있다', text: '규정 폴더에 출장비 규정이 있습니다.' };
+    return { thinking: '폴더부터 본다', text: '폴더를 보겠습니다.', calls: [['list_files', {}]] };
+  });
+  try {
+    const client = new AnthropicClient({ baseUrl: api.url, model: 'claude-test', apiKey: 'sk-ant-test', idleMs: 3000 });
+    assert.deepEqual(await client.listModels(), [{ id: 'claude-test', contextTokens: 1_000_000 }]);
+    const history = ask('무슨 폴더가 있어?');
+    const deltas = [];
+    const r = await runAgent({ client, caps: CAPS, history, root, contextTokens: 1_000_000, on: (e) => e.type === 'delta' && deltas.push(e) });
+    assert.equal(r.status, 'done');
+    assert.equal(r.usage.input, 200, '캐시에 쓴 토큰과 읽은 토큰도 입력으로 센다');
+    assert.ok(deltas.some((d) => d.reasoning) && deltas.some((d) => d.text), '생각과 답을 조각으로 받는다');
+    assert.equal(history[1]._reasoning, '폴더부터 본다');
+    assert.deepEqual(history[1]._blocks.map((b) => b.type), ['thinking', 'text', 'tool_use']);
+    assert.equal(history.at(-1).content, '규정 폴더에 출장비 규정이 있습니다.');
+
+    const posts = api.requests.filter((q) => q.body);
+    assert.equal(posts.length, 2);
+    const [first, second] = posts;
+    assert.equal(first.headers.authorization, 'Bearer sk-ant-test');
+    assert.ok(first.headers['anthropic-version'], 'API 버전 헤더를 보낸다');
+    assert.match(first.headers['anthropic-beta'], /thinking-binding-controls/);
+    assert.equal(first.body.stream, true);
+    assert.deepEqual(first.body.cache_control, { type: 'ephemeral' });
+    assert.deepEqual(first.body.thinking, { type: 'adaptive', display: 'summarized', block_binding: { prefix_mismatch_behavior: 'drop_block' } });
+    assert.equal(first.body.fallbacks, undefined, '정해 둔 모델이 아니면 fallbacks 를 보내지 않는다');
+    assert.match(first.body.system, /업무 도우미/);
+    const tool = first.body.tools.find((t) => t.name === 'read_document');
+    assert.equal(tool.input_schema.type, 'object');
+    assert.equal(tool.eager_input_streaming, true);
+    const back = second.body.messages[1].content;
+    assert.deepEqual(back.map((b) => b.type), ['thinking', 'text', 'tool_use']);
+    assert.match(back[0].signature, /^sig-/, '생각 블록을 서명째 돌려보낸다');
+    assert.equal(second.body.messages[2].content[0].tool_use_id, back[2].id);
+
+    // 같은 기록을 OpenAI 호환 서버로 보내면 원본 블록은 빠진다
+    assert.doesNotMatch(JSON.stringify(buildMessages('s', history, 100_000)), /sig-|_blocks/);
+  } finally {
+    await api.close();
+  }
+});
+
+test('Claude 연결의 시험, 거절, 잘린 도구 입력, 인증 오류를 처리한다', async () => {
+  const api = await fakeAnthropic((b, q) => {
+    const asked = b.messages.at(-1).content.at(-1).text || '';
+    if (b.tools?.[0]?.name === 'get_office_code') return { calls: [['get_office_code', { office: '서울' }]] };
+    if (asked.includes('거절')) return { text: '중간까지 쓴', refusal: true };
+    if (asked.includes('잘림')) return { calls: [['write_file', { path: 'a' }]], stop: 'max_tokens' };
+    if (asked.includes('깨짐')) return { calls: [['write_file', { path: 'a' }]], badJson: true };
+    return { text: '확인' };
+  }, { models: [{ id: 'claude-test', max_input_tokens: 200_000, max_tokens: 64_000, adaptive: true }, { id: 'claude-old', max_input_tokens: 200_000, max_tokens: 8192 }, { id: 'claude-opus-5-5', max_input_tokens: 1_000_000, max_tokens: 128_000, adaptive: true }] });
+  try {
+    const make = (model, apiKey = 'sk-ant-test') => new AnthropicClient({ baseUrl: `${api.url}/v1`, model, apiKey, idleMs: 3000 });
+    const caps = await probe(make('claude-test'));
+    assert.deepEqual([caps.stream, caps.tools, caps.streamTools], [true, true, true]);
+
+    const no = await make('claude-test').chat({ messages: ask('거절해 봐') });
+    assert.match(no.text, /^\[모델이 안전 정책에 따라 이 요청에 답하지 않았습니다 \(분류: cyber\)\.\]$/);
+    assert.deepEqual([no.finish, no.blocks], ['refusal', null]);
+
+    const cut = await make('claude-test').chat({ messages: ask('잘림'), tools: builtinDefs() });
+    assert.deepEqual([cut.finish, cut.toolCalls.length, cut.blocks.length], ['length', 0, 0], '출력 한도에서 잘린 도구 호출은 실행하지 않는다');
+
+    const bad = await make('claude-test').chat({ messages: ask('깨짐'), tools: builtinDefs() });
+    assert.equal(bad.toolCalls[0].arguments, '{"path": "a', '깨진 도구 입력은 잘린 값으로 바꾸지 않고 원문 그대로 둔다');
+    assert.throws(() => parseCall('write_file', bad.toolCalls[0].arguments), /올바른 JSON이 아닙니다/);
+    await assert.rejects(make('claude-test', 'wrong').chat({ messages: ask('a') }), (e) => e.kind === 'auth' && /API 키/.test(e.message));
+    await assert.rejects(make('claude-nope').chat({ messages: ask('a') }), (e) => e.kind === 'model' && /claude-opus-5-5/.test(e.message));
+
+    await make('claude-old').chat({ messages: ask('a') });
+    let last = api.requests.filter((q) => q.body).at(-1);
+    assert.equal(last.body.thinking, undefined, 'adaptive thinking 을 모르는 모델에는 보내지 않는다');
+    assert.equal(last.body.max_tokens, 8192);
+    assert.equal(last.headers['anthropic-beta'], undefined);
+
+    await make('claude-opus-5-5').chat({ messages: ask('a') });
+    last = api.requests.filter((q) => q.body).at(-1);
+    assert.equal(last.body.fallbacks, 'default', '거절하면 서버가 다른 모델로 이어 답하게 한다');
+    assert.match(last.headers['anthropic-beta'], /server-side-fallback-2026-07-01/);
+    assert.equal(last.body.max_tokens, 64_000);
+  } finally {
+    await api.close();
   }
 });

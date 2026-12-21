@@ -167,6 +167,7 @@ vLLM, Ollama, SGLang, llama.cpp, LM Studio와 OpenAI 호환 업체 API를 지원
 > 2026-12-21: PixelCrew 연동 1차(상태 표시)를 만들었다. 픽셀 데스크탑에 HTTP 훅과 async 훅을 더했고, PixelCrew에 어댑터와 커넥터를 더했다. `tests/pixelcrew-check.mjs`로 커넥터 연결부터 SessionEnd까지 확인했다. 캐릭터의 검색 동작과 돌아다니는 위젯은 PixelCrew 쪽 일로 남는다.
 > 2026-12-21: 5단계 중 설치 파일을 먼저 만들었다(electron-builder NSIS 원클릭, 사용자 폴더 설치, GitHub Releases로 배포). 포장된 앱으로 앱 점검 전체와 PDF·xlsx 읽기, 설치·실행·제거를 확인했다. Anthropic 어댑터와 첫 실행 안내는 남았다.
 > 2026-12-21: 자동 업데이트(electron-updater, GitHub Releases)를 넣었다. 로컬 서버로 0.1.0 → 0.1.1 업데이트와 재실행을 확인했다(`tests/update-check.mjs`). 같은 날 저장소를 공개로 바꿨고, 포장된 0.1.1이 GitHub에서 확인에 성공하는 것을 봤다.
+> 2026-12-21: 남은 일을 마쳤다. safeStorage 비동기 전환, 첫 실행 안내(세 단계와 서버 종류 단추), pptx·hwpx·hwp 읽기, 원격 MCP(HTTP·SSE), 하위 에이전트의 `model` 지정, Anthropic 어댑터(공식 SDK, 생각 블록 재전송, 자동 캐싱, 거절 처리)를 만들었다. Anthropic 어댑터는 가짜 서버로만 확인했다.
 
 | 단계 | 만드는 것 | 완료 기준 |
 |---|---|---|

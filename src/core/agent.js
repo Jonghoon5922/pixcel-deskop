@@ -70,11 +70,15 @@ export function estimate(text) {
 const cost = (m) => estimate((m.content || '') + (m.tool_calls ? JSON.stringify(m.tool_calls) : '')) + 8;
 
 /** 저장용 필드(_로 시작)를 빼고, 문맥 길이에 맞게 오래된 것부터 줄인다 */
+const ANTHROPIC_BLOCKS = Symbol.for('pixel.anthropicBlocks');
+
 export function buildMessages(system, history, budget) {
   const msgs = history
     .filter((m) => (m.role !== 'assistant' || m.content || m.tool_calls) && !m._blocked)
     .map((m) => {
       const out = Object.fromEntries(Object.entries(m).filter(([k]) => !k.startsWith('_')));
+      // Claude 응답 원본(생각 블록과 서명)은 Claude 연결만 읽는다. 다른 서버로는 나가지 않는다
+      if (m._blocks) out[ANTHROPIC_BLOCKS] = m._blocks;
       // UserPromptSubmit 훅이 붙인 참고 내용은 그 질문과 함께 보낸다
       if (m._skillText) out.content = `${out.content}\n\n<skill name="${m._skill}">\n사용자가 이 스킬을 골랐습니다. 아래 안내를 따릅니다.\n\n${m._skillText}\n</skill>`;
       if (m._context) out.content = `${out.content}\n\n<hook-context>\n${m._context}\n</hook-context>`;
@@ -361,6 +365,8 @@ export async function runAgent({ client, caps = {}, history, root, contextTokens
     const message = { role: 'assistant', content: r.text };
     if (r.reasoning) message._reasoning = r.reasoning;
     if (r.finish === 'length') message._truncated = true;
+    // 도구 호출을 그대로 실행할 때만 원본을 남긴다. 호출과 결과의 짝이 맞아야 다시 보낼 수 있다
+    if (r.blocks?.length && calls.length === r.toolCalls.length) message._blocks = r.blocks;
     if (calls.length) {
       message.tool_calls = calls.map((c) => ({ id: c.id, type: 'function', function: { name: c.name, arguments: validJson(c.arguments) } }));
     }

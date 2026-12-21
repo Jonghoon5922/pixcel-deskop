@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { Store } from './store.js';
-import { LlmClient, findProfile, isLoopback, normalizeBaseUrl, probe } from '../core/llm.js';
+import { findProfile, isLoopback, normalizeBaseUrl, probe } from '../core/llm.js';
 import { runAgent } from '../core/agent.js';
+import { createClient, normalizeAnthropicUrl } from '../core/anthropic.js';
 import { McpServer, McpError, commandLine, parseConfig, toolset } from '../core/mcp.js';
 import { EVENTS, HookConfigError, parseHooks, runHooks } from '../core/hooks.js';
 import { CHOICES, modeOf } from '../core/tools.js';
@@ -81,7 +82,7 @@ async function keyFor(draft) {
 
 // 시스템 프록시와 윈도 인증서 저장소를 따르도록 Chromium 의 네트워크를 쓴다
 const chromiumFetch = (url, init) => net.fetch(url, { ...init, credentials: 'omit', cache: 'no-store' });
-const clientFor = (p, apiKey, idleMs) => new LlmClient({ baseUrl: p.baseUrl, model: p.model, apiKey, fetch: chromiumFetch, idleMs });
+const clientFor = (p, apiKey, idleMs) => createClient({ kind: p.kind, baseUrl: p.baseUrl, model: p.model, apiKey, fetch: chromiumFetch, idleMs });
 
 // ---------- MCP ----------
 
@@ -432,7 +433,8 @@ function registerIpc() {
   });
 
   handle('save-profile', async (draft) => {
-    const baseUrl = normalizeBaseUrl(draft.baseUrl);
+    const kind = draft.kind === 'anthropic' ? 'anthropic' : 'openai';
+    const baseUrl = kind === 'anthropic' ? normalizeAnthropicUrl(draft.baseUrl) : normalizeBaseUrl(draft.baseUrl);
     const model = String(draft.model || '').trim();
     if (!model) throw new Error('모델명을 넣어 주세요.');
     const contextTokens = Math.round(Number(draft.contextTokens) || 32_768);
@@ -443,6 +445,7 @@ function registerIpc() {
     const profile = {
       id,
       name: String(draft.name || '').trim() || model.split('/').pop(),
+      kind,
       baseUrl,
       model,
       contextTokens,

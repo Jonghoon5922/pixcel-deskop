@@ -1,6 +1,6 @@
 # 픽셀 데스크탑 (Pixel Desktop)
 
-LLM을 골라 쓰는 개인용 데스크톱 에이전트다. 이미 실행 중인 모델(vLLM, Ollama 등)이나 업체 API를 등록하면, 사용자가 연 폴더의 문서를 찾아 읽고, 승인을 받아 파일을 만들거나 고치고 명령을 실행한다. 쓰는 법은 [docs/guide.md](docs/guide.md)에, 설계는 [SPEC.md](SPEC.md)에 있다.
+LLM을 골라 쓰는 개인용 데스크톱 에이전트다. 이미 실행 중인 모델(vLLM, Ollama 등)이나 업체 API(OpenAI 호환 API, Claude API)를 등록하면, 사용자가 연 폴더의 문서를 찾아 읽고, 승인을 받아 파일을 만들거나 고치고 명령을 실행한다. 쓰는 법은 [docs/guide.md](docs/guide.md)에, 설계는 [SPEC.md](SPEC.md)에 있다.
 
 쓰는 사람은 GitHub Releases의 설치 파일(`PixelDesktop-Setup-<버전>.exe`)로 설치한다([가이드의 설치와 실행](docs/guide.md#설치와-실행)). 소스로 실행하려면 Node.js 22.13 이상과 Git이 필요하다.
 
@@ -60,6 +60,21 @@ vllm serve <모델> --enable-auto-tool-choice --tool-call-parser <파서>
 ```
 
 앱의 왼쪽 아래를 눌러 주소와 모델명을 넣고 연결 시험을 하면 도구 호출이 되는지 알려 준다.
+
+## Claude API 연결
+
+**LLM 연결**의 **API 형식**에서 **Anthropic (Claude API)**를 고르거나 **Claude** 단추를 누르면 Anthropic Messages API로 연결한다(`src/core/anthropic.js`, 공식 SDK `@anthropic-ai/sdk`). OpenAI 호환 서버와 같은 창에서 등록하고, 대화와 도구, 훅, 하위 에이전트도 똑같이 쓴다.
+
+- 키는 [Claude Console](https://platform.claude.com)에서 발급한 API 키다. 쓴 만큼 요금이 나간다. Claude.ai 구독과는 별개다.
+- 주소는 `https://api.anthropic.com`이다. 같은 형식의 프록시를 쓰면 그 주소를 넣는다(끝의 `/v1`은 떼어도 붙여도 된다).
+- **불러오기**는 Models API에서 모델 목록과 문맥 길이를 가져온다. 기본 모델은 `claude-opus-5-5`다.
+- 대화는 OpenAI 형식으로 저장하고, 보낼 때 Messages API 형식으로 바꾼다. 연달아 온 도구 결과는 한 메시지로 묶는다.
+- 모델이 adaptive thinking을 지원하면(Models API의 `capabilities`로 확인) 생각 요약을 받아 "생각 과정"에 보여 준다. 받은 생각 블록은 서명째 대화에 저장해 다음 요청에 그대로 돌려보낸다. 오래된 대화를 줄이거나 지침이 바뀌어 앞부분이 달라지면 맞지 않는 생각 블록만 빠지도록 `thinking-binding-controls` 베타의 `drop_block`을 쓴다. 이 블록은 OpenAI 호환 서버로는 보내지 않는다.
+- 요청마다 자동 프롬프트 캐싱(`cache_control`)을 켠다. 화면의 입력 토큰에는 캐시에서 읽은 토큰도 들어간다.
+- 도구 입력은 조각으로 받는다(`eager_input_streaming`). 받은 원문이 올바른 JSON이 아니거나 출력 한도에서 잘리면 도구를 실행하지 않는다.
+- 안전 정책으로 거절하면(`stop_reason: refusal`) 받은 답을 버리고 거절했다고 알린다. `claude-opus-5-5`, `claude-opus-5`, `claude-sonnet-5-5`, `claude-fable-5-1`·`5-2`는 서버가 알아서 다른 모델로 이어 답하도록 `fallbacks: "default"`(베타 `server-side-fallback-2026-07-01`)를 보낸다.
+- 429·5xx는 SDK가 두 번까지 다시 시도한다.
+- 시험은 가짜 Anthropic 서버(`tests/fake-anthropic.js`)로 했다. 실제 Claude API로는 아직 확인하지 않았다.
 
 ## 내장 도구
 
@@ -212,7 +227,7 @@ PixelCrew는 훅으로 상태(일하는 중, 승인 대기, 끝남)와 도구 �
 
 | 위치 | 역할 |
 |---|---|
-| `src/core/` | LLM 연결, 실행기, 내장 도구, 문서 추출. Electron을 쓰지 않는다 |
+| `src/core/` | LLM 연결(`llm.js` OpenAI 호환, `anthropic.js` Claude API), 실행기, 내장 도구, 문서 추출. Electron을 쓰지 않는다 |
 | `src/main/` | 창, 저장, API 키 암호화, 화면과의 통신 |
 | `src/ui/` | 채팅 화면. `crew-art.js`와 글꼴은 PixelCrew에서 복사했다 |
 
@@ -229,6 +244,8 @@ PixelCrew는 훅으로 상태(일하는 중, 승인 대기, 끝남)와 도구 �
 | 프로그램 | 상태 |
 |---|---|
 | 가짜 OpenAI 호환 서버 | 확인됨 |
+| 가짜 Anthropic 서버 | 확인됨(스트리밍, 생각 블록, 도구 호출, 거절, 인증 오류) |
+| Claude API(실제) | 아직 확인하지 않음. API 키가 있어야 한다 |
 | vLLM | 대화, 생각 과정 분리, tool 호출 확인됨. `tests/live-check.mjs`로 문서 읽기, 파일 고치기, MCP 도구, 기억, 하위 에이전트(2개 동시), 스킬을 확인했다(2026-12-21, muse-glimmer-1.5-30b) |
 | Ollama, SGLang, llama.cpp, LM Studio | 아직 확인하지 않음 |
 

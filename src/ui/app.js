@@ -532,7 +532,7 @@ const dlg = $('settings');
 let editing = null; // 고치는 중인 등록 정보. 새로 만들면 null
 let caps = null; // 지금 입력값으로 시험한 결과
 
-const draft = () => ({ id: editing?.id, baseUrl: $('f-url').value, apiKey: $('f-key').value, model: $('f-model').value.trim(), contextTokens: $('f-ctx').value, name: $('f-name').value, caps });
+const draft = () => ({ id: editing?.id, kind: $('f-kind').value, baseUrl: $('f-url').value, apiKey: $('f-key').value, model: $('f-model').value.trim(), contextTokens: $('f-ctx').value, name: $('f-name').value, caps });
 
 function result(text, kind = '') {
   $('result').hidden = !text;
@@ -562,6 +562,8 @@ function urlNote() {
 function fill(p) {
   editing = p || null;
   caps = p?.caps || null;
+  $('f-kind').value = p?.kind || 'openai';
+  kindNote();
   $('f-url').value = p?.baseUrl || '';
   $('f-key').value = '';
   $('f-key').placeholder = p?.hasKey ? '저장된 키를 그대로 사용' : '';
@@ -583,18 +585,30 @@ function fill(p) {
   }
 }
 
-// 서버 종류를 누르면 주소 형식을 채운다. 주소 뒤의 /v1 까지가 OpenAI 호환 주소다
+// API 형식에 맞게 입력 칸의 안내를 바꾼다
+function kindNote() {
+  const claude = $('f-kind').value === 'anthropic';
+  $('f-url').placeholder = claude ? 'https://api.anthropic.com' : 'http://192.168.0.10:8000/v1';
+  $('f-model').placeholder = claude ? '예: claude-opus-5-5' : '서버에 등록된 모델명';
+}
+$('f-kind').addEventListener('change', () => { kindNote(); stale(); });
+
+// 서버 종류를 누르면 API 형식과 주소를 채운다. OpenAI 호환은 주소 뒤의 /v1 까지가 기본 주소다
 const PRESETS = [
   { name: 'vLLM', url: 'http://:8000/v1', cursor: 7, hint: '// 뒤에 vLLM이 실행 중인 PC의 IP나 도메인을 넣습니다. 포트가 다르면 8000도 바꿉니다.' },
   { name: 'Ollama', url: 'http://localhost:11434/v1', hint: '이 PC의 Ollama 주소입니다. API 키는 비워 둡니다.' },
   { name: 'LM Studio', url: 'http://localhost:1234/v1', hint: 'LM Studio의 Developer 탭에서 서버를 켜 둡니다. API 키는 비워 둡니다.' },
   { name: 'OpenAI', url: 'https://api.openai.com/v1', hint: 'platform.openai.com에서 발급한 API 키를 넣습니다.' },
   { name: 'OpenRouter', url: 'https://openrouter.ai/api/v1', hint: 'openrouter.ai에서 발급한 API 키를 넣습니다.' },
+  { name: 'Claude', kind: 'anthropic', url: 'https://api.anthropic.com', model: 'claude-opus-5-5', hint: 'platform.claude.com의 Console에서 발급한 API 키를 넣습니다. 쓴 만큼 요금이 나갑니다.' },
 ];
 $('presets').append(...PRESETS.map((p) => {
   const b = el('button', 'chip', p.name);
   b.type = 'button';
   b.onclick = () => {
+    $('f-kind').value = p.kind || 'openai';
+    kindNote();
+    if (p.model && !$('f-model').value) $('f-model').value = p.model;
     const url = $('f-url');
     url.value = p.url;
     url.dispatchEvent(new Event('input'));

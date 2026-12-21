@@ -44,6 +44,11 @@
       <div id="profile-tabs" class="tabs"></div>
 
       <div id="presets" class="presets" role="group" aria-label="서버 종류로 주소 채우기"></div>
+      <label for="f-kind">API 형식</label>
+      <select id="f-kind">
+        <option value="openai">OpenAI 호환 (vLLM, Ollama, LM Studio, OpenAI, OpenRouter 등)</option>
+        <option value="anthropic">Anthropic (Claude API)</option>
+      </select>
       <label for="f-url">서버 주소</label>
       <input id="f-url" placeholder="http://192.168.0.10:8000/v1" spellcheck="false">
       <p id="url-note" class="note" hidden></p>
@@ -61,7 +66,7 @@
       <div class="cols">
         <div>
           <label for="f-ctx">문맥 길이 <small>토큰</small></label>
-          <input id="f-ctx" type="number" min="4096" step="1024">
+          <input id="f-ctx" type="number" min="4096" step="any">
         </div>
         <div>
           <label for="f-name">표시 이름 <small>선택</small></label>
