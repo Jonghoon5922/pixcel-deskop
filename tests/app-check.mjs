@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import electron from 'electron';
 import { fakeLlm } from './fake-llm.js';
+import { fakeHttpMcp } from './fake-mcp-http.js';
 import { makeFixtures } from './fixtures.js';
 import { fileURLToPath } from 'node:url';
 
@@ -377,6 +378,26 @@ try {
   await shot('21-하위에이전트');
   const subChat = (await fs.readdir(path.join(data, 'conversations'), { withFileTypes: true })).find((d) => d.isDirectory());
   assert.equal((await fs.readdir(path.join(data, 'conversations', subChat.name, 'subagents'))).length, 2, '하위 에이전트 대화를 따로 저장한다');
+
+  // 원격 MCP 서버(HTTP): 토큰 헤더를 암호화해 저장하고 연결한다
+  const remote = await fakeHttpMcp({ token: 'remote-secret-token' });
+  try {
+    await click('#tools');
+    await until(`document.getElementById('mcp-dlg').open`, 'MCP 창(원격)');
+    await type('mcp-text', JSON.stringify({ mcpServers: { cloud: { type: 'http', url: remote.url, headers: { Authorization: 'Bearer remote-secret-token' } } } }));
+    await click('#mcp-check');
+    await until(`!document.getElementById('mcp-add').hidden`, '원격 서버 미리 보기');
+    assert.match(await js(`document.getElementById('mcp-preview').textContent`), /원격 서버의 도구를 부르면[\s\S]*원격 서버: http:\/\/127\.0\.0\.1:\d+\/mcp \(HTTP\)[\s\S]*헤더: Authorization/);
+    await click('#mcp-add');
+    await until(`document.querySelectorAll('.srv .lamp.ready').length === 2`, '원격 MCP 연결');
+    assert.match(await js(`document.getElementById('mcp-list').innerText`), /cloud[\s\S]*헤더: Authorization \(암호화해 저장\)/);
+    await shot('9a-원격MCP');
+    await click('#mcp-close');
+    assert.match(await js(`document.getElementById('tools').textContent`), /2개 연결됨/);
+    assert.ok(!(await fs.readFile(path.join(data, 'settings.json'), 'utf8')).includes('remote-secret-token'), '원격 서버 토큰을 평문으로 저장하지 않는다');
+  } finally {
+    await remote.close();
+  }
 
   // 문서 형식: PDF 와 xlsx 를 실제로 읽는다(포장된 앱에서 라이브러리 경로가 깨지지 않았는지)
   await click('#new-chat');

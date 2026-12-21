@@ -723,6 +723,7 @@ function renderMcp(list) {
     }, 'quiet danger');
     sec.append(head, el('code', '', m.command));
     if (m.envKeys.length) sec.append(el('code', '', `환경 변수: ${m.envKeys.join(', ')} (암호화해 저장)`));
+    if (m.headerKeys?.length) sec.append(el('code', '', `헤더: ${m.headerKeys.join(', ')} (암호화해 저장)`));
     if (m.error) sec.append(el('p', 'err', m.error));
     if (m.log && m.status !== 'ready') {
       const d = el('details');
@@ -777,8 +778,11 @@ $('mcp-text').addEventListener('input', () => { $('mcp-add').hidden = true; mcpP
 $('mcp-check').onclick = async () => {
   try {
     const list = await ask('mcpPreview', $('mcp-text').value);
-    const lines = list.map((e) => `• ${e.name}${e.replaces ? ' (같은 이름의 서버를 바꿉니다)' : ''}\n  실행 명령: ${e.command}${e.envKeys.length ? `\n  환경 변수: ${e.envKeys.join(', ')}` : ''}`);
-    mcpPreview(`다음 프로그램이 이 PC에서 사용자 권한으로 실행됩니다. 믿을 수 있는 것만 등록하세요.\n\n${lines.join('\n')}`);
+    const lines = list.map((e) => `• ${e.name}${e.replaces ? ' (같은 이름의 서버를 바꿉니다)' : ''}\n  ${e.remote ? '원격 서버' : '실행 명령'}: ${e.command}${e.envKeys.length ? `\n  환경 변수: ${e.envKeys.join(', ')}` : ''}${e.headerKeys.length ? `\n  헤더: ${e.headerKeys.join(', ')}` : ''}`);
+    const notes = [];
+    if (list.some((e) => !e.remote)) notes.push('실행 명령은 이 PC에서 사용자 권한으로 실행됩니다.');
+    if (list.some((e) => e.remote)) notes.push('원격 서버의 도구를 부르면 그 입력값(문서 내용이 들어갈 수 있습니다)이 그 서버로 전송됩니다.');
+    mcpPreview(`${notes.join(' ')} 믿을 수 있는 것만 등록하세요.\n\n${lines.join('\n')}`);
     $('mcp-add').hidden = false;
   } catch (e) {
     mcpPreview(e.message, 'bad');

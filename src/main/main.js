@@ -92,10 +92,11 @@ async function encryptEnv(env) {
   if (!Object.keys(env).length) return undefined;
   return seal(JSON.stringify(env), '환경 변수가 있는 서버');
 }
-async function decryptEnv(c) {
-  if (!c.envEnc) return {};
+/** field: envEnc(환경 변수) 또는 headersEnc(원격 서버 헤더) */
+async function decryptEnv(c, field = 'envEnc') {
+  if (!c[field]) return {};
   try {
-    return JSON.parse(await unseal(c.envEnc, (v) => { c.envEnc = v; }));
+    return JSON.parse(await unseal(c[field], (v) => { c[field] = v; }));
   } catch {
     throw new McpError('저장된 환경 변수를 풀 수 없습니다. 이 서버를 지우고 다시 등록해 주세요.');
   }
@@ -106,14 +107,17 @@ const mcpNotify = () => send('mcp', mcpState());
 async function startServer(c) {
   let s = servers.get(c.id);
   let env;
+  let headers;
   try {
     env = await decryptEnv(c);
+    headers = await decryptEnv(c, 'headersEnc');
   } catch (e) {
     s ||= new McpServer({ id: c.id, name: c.name, command: c.command, args: c.args, env: {} }, mcpNotify);
     servers.set(c.id, s);
     return s.set('error', e.message);
   }
-  const cfg = { id: c.id, name: c.name, command: c.command, args: c.args, env };
+  // 원격 서버는 LLM 연결과 같은 Chromium 네트워크(시스템 프록시·인증서)를 쓴다
+  const cfg = { id: c.id, name: c.name, command: c.command, args: c.args, env, url: c.url, transport: c.transport, headers, fetch: c.url ? chromiumFetch : undefined };
   if (s) s.cfg = cfg;
   else servers.set(c.id, (s = new McpServer(cfg, mcpNotify)));
   s.start();
@@ -129,6 +133,8 @@ function mcpState() {
       name: c.name,
       command: commandLine(c),
       envKeys: c.envKeys || [],
+      remote: Boolean(c.url),
+      headerKeys: c.headerKeys || [],
       enabled: c.enabled,
       status: c.enabled ? s?.status || 'stopped' : 'stopped',
       error: c.enabled ? s?.error || '' : '',
@@ -590,12 +596,13 @@ function registerIpc() {
   });
 
   // 등록하기 전에 실행될 명령을 보여 주기 위해 읽기만 한다
-  handle('mcp-preview', (text) => parseConfig(text).map((e) => ({ name: e.name, command: commandLine(e), envKeys: Object.keys(e.env), replaces: mcpConfigs().some((c) => c.name === e.name) })));
+  handle('mcp-preview', (text) => parseConfig(text).map((e) => ({ name: e.name, command: commandLine(e), remote: Boolean(e.url), envKeys: Object.keys(e.env), headerKeys: Object.keys(e.headers || {}), replaces: mcpConfigs().some((c) => c.name === e.name) })));
 
   handle('mcp-add', async (text) => {
     for (const e of parseConfig(text)) {
       const old = mcpConfigs().find((c) => c.name === e.name);
       const c = { id: old?.id || randomUUID(), name: e.name, command: e.command, args: e.args, envEnc: await encryptEnv(e.env), envKeys: Object.keys(e.env), enabled: true, tools: old?.tools || {} };
+      if (e.url) Object.assign(c, { url: e.url, transport: e.transport, headersEnc: await encryptEnv(e.headers), headerKeys: Object.keys(e.headers) });
       store.settings.mcp = [...mcpConfigs().filter((x) => x.id !== c.id), c];
       store.saveSettings();
       await startServer(c);

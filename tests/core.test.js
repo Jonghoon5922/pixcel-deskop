@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { fakeLlm } from './fake-llm.js';
 import { makeFixtures } from './fixtures.js';
 import * as docs from './doc-fixtures.js';
+import { fakeHttpMcp } from './fake-mcp-http.js';
 import { LlmClient, ThinkSplitter, normalizeBaseUrl, probe } from '../src/core/llm.js';
 import http from 'node:http';
 import { runTool, parseCall, isSecret, htmlToText, builtinDefs } from '../src/core/tools.js';
@@ -246,9 +247,47 @@ test('여러 모양의 MCP 설정을 읽는다', () => {
   assert.equal(parseConfig('"서재": { "command": "uvx", "args": ["seojae-mcp", "serve", "C:/내 서재"] },')[0].name, '서재');
   assert.equal(parseConfig('{"command":"npx","args":["-y","tokenbill-mcp@latest"]}')[0].name, 'tokenbill-mcp');
   assert.equal(commandLine(parseConfig('{"a":{"command":"uvx","args":["serve","C:/내 서재"]}}')[0]), 'uvx serve "C:/내 서재"');
-  assert.throws(() => parseConfig('{"remote":{"url":"https://x.dev/mcp"}}'), /원격/);
+  // 원격 서버: type 이 없으면 HTTP 다음 SSE, 헤더는 그대로 받는다
+  const r = parseConfig('{"remote":{"url":"https://x.dev/mcp","headers":{"Authorization":"Bearer t"}}}')[0];
+  assert.deepEqual(r, { name: 'remote', url: 'https://x.dev/mcp', transport: 'auto', headers: { Authorization: 'Bearer t' }, command: '', args: [], env: {} });
+  assert.equal(parseConfig('{"a":{"type":"sse","url":"http://localhost:9/sse"}}')[0].transport, 'sse');
+  assert.equal(commandLine(parseConfig('{"a":{"type":"http","url":"https://x.dev/mcp"}}')[0]), 'https://x.dev/mcp (HTTP)');
+  assert.throws(() => parseConfig('{"a":{"url":"ftp://x"}}'), /http 나 https/);
+  assert.throws(() => parseConfig('{"a":{"url":"https://u:p@x.dev"}}'), /계정 정보/);
+  assert.throws(() => parseConfig('{"a":{"type":"http"}}'), /주소\(url\)/);
   assert.throws(() => parseConfig('{"a":{"command":"x","args":"y"}}'), /문자열 배열/);
   assert.throws(() => parseConfig('{"a":'), /JSON/);
+});
+
+test('원격 MCP 서버에 HTTP·예전 SSE 방식으로 연결하고, 토큰이 없으면 까닭을 알린다', async () => {
+  const remote = await fakeHttpMcp({ token: 'tok-1' });
+  const headers = { Authorization: 'Bearer tok-1' };
+  try {
+    const http1 = new McpServer({ id: 'h', name: 'remote', url: remote.url, transport: 'auto', headers });
+    await http1.start();
+    assert.equal(http1.status, 'ready', http1.error);
+    assert.deepEqual(http1.tools.map((t) => t.name), ['echo', 'move_file', 'broken']);
+    assert.deepEqual(await http1.call('echo', { text: '원격' }), { text: 'echo: 원격', ok: true });
+    await http1.stop();
+
+    // 예전 SSE 서버: POST 를 거절하므로 HTTP 다음 SSE 로 넘어간다
+    const sse = new McpServer({ id: 's', name: 'legacy', url: remote.legacyUrl, transport: 'auto', headers });
+    await sse.start();
+    assert.equal(sse.status, 'ready', sse.error);
+    assert.deepEqual(await sse.call('echo', { text: '옛 방식' }), { text: 'echo: 옛 방식', ok: true });
+    await sse.stop();
+
+    const noToken = new McpServer({ id: 'n', name: 'remote', url: remote.url, transport: 'auto', headers: {} });
+    await noToken.start();
+    assert.equal(noToken.status, 'error');
+    assert.match(noToken.error, /인증을 요구합니다/);
+    assert.ok(remote.seen.headers.some((h) => h.authorization === 'Bearer tok-1'), '헤더를 붙여 보낸다');
+  } finally {
+    await remote.close();
+  }
+  const gone = new McpServer({ id: 'g', name: 'gone', url: 'http://127.0.0.1:1/mcp', transport: 'http', headers: {} });
+  await gone.start();
+  assert.match(gone.error, /연결할 수 없습니다/);
 });
 
 test('MCP 결과를 글로 바꾼다', () => {
