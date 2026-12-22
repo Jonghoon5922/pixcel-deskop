@@ -8,6 +8,7 @@ import { Store } from './store.js';
 import { findProfile, isLoopback, normalizeBaseUrl, probe } from '../core/llm.js';
 import { runAgent } from '../core/agent.js';
 import { createClient, normalizeAnthropicUrl } from '../core/anthropic.js';
+import { dpapiAvailable, isDpapi, protect, unprotect } from '../core/secret.js';
 import { McpServer, McpError, commandLine, parseConfig, toolset } from '../core/mcp.js';
 import { EVENTS, HookConfigError, parseHooks, runHooks } from '../core/hooks.js';
 import { CHOICES, modeOf } from '../core/tools.js';
@@ -40,26 +41,62 @@ const activeProfile = () => store.settings.profiles.find((p) => p.id === store.s
 /** 화면에는 키를 넘기지 않고 있는지만 알린다 */
 const publicProfile = ({ keyEnc, ...p }) => ({ ...p, hasKey: Boolean(keyEnc), local: isLoopback(p.baseUrl), plain: p.baseUrl.startsWith('http:') && !isLoopback(p.baseUrl) });
 
-// ---------- 암호화 (safeStorage 비동기 API, Windows 는 DPAPI) ----------
-// 예전 판이 동기 API 로 암호화한 값도 그대로 풀린다. 풀 때 다시 암호화하라고 하면(키가 바뀜) 새로 암호화해 저장한다.
+// ---------- 암호화 ----------
+// Windows 에서는 DPAPI(src/core/secret.js)로 암호화해 CLI(pixel)도 같은 값을 풀 수 있게 한다.
+// 예전 판이 safeStorage 로 암호화한 값은 그대로 풀고, 풀린 김에 DPAPI 형식으로 옮겨 저장한다.
+// 다른 운영체제에서는 safeStorage 를 그대로 쓴다(CLI 는 환경 변수로 키를 받는다).
+
+const opened = new Map(); // 암호문 → 푼 값. PowerShell 을 매번 띄우지 않도록 실행하는 동안 기억한다
 
 async function seal(text, what) {
+  if (dpapiAvailable()) {
+    try {
+      const v = await protect(text);
+      opened.set(v, text);
+      return v;
+    } catch {
+      throw new Error(`이 PC에서 암호화를 쓸 수 없어 ${what}을(를) 저장하지 않았습니다.`);
+    }
+  }
   if (!(await safeStorage.isAsyncEncryptionAvailable())) throw new Error(`이 PC에서 암호화를 쓸 수 없어 ${what}을(를) 저장하지 않았습니다.`);
   return (await safeStorage.encryptStringAsync(text)).toString('base64');
 }
 
-/** 암호문을 푼다. 다시 암호화해야 하면 resave(새 암호문)를 부른다 */
-async function unseal(b64, resave) {
-  const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(Buffer.from(b64, 'base64'));
-  if (shouldReEncrypt) {
+/** 암호문을 푼다. 형식을 바꿔 다시 저장해야 하면 resave(새 암호문)를 부른다 */
+async function unseal(value, resave) {
+  if (opened.has(value)) return opened.get(value);
+  if (isDpapi(value)) {
+    const text = await unprotect(value);
+    opened.set(value, text);
+    return text;
+  }
+  const { result, shouldReEncrypt } = await safeStorage.decryptStringAsync(Buffer.from(value, 'base64'));
+  if (dpapiAvailable() || shouldReEncrypt) {
     try {
-      resave((await safeStorage.encryptStringAsync(result)).toString('base64'));
+      const next = dpapiAvailable() ? await protect(result) : (await safeStorage.encryptStringAsync(result)).toString('base64');
+      opened.set(next, result);
+      resave(next);
       store.saveSettings();
     } catch {
       // 다시 암호화하지 못해도 이번에 푼 값은 쓴다
     }
   }
   return result;
+}
+
+/** 예전 형식(safeStorage)으로 저장된 비밀 값을 켤 때 모두 DPAPI 형식으로 옮긴다. CLI 가 바로 풀 수 있게 하려는 것이다 */
+async function migrateSecrets() {
+  if (!dpapiAvailable()) return;
+  const jobs = [];
+  for (const p of store.settings.profiles) if (p.keyEnc && !isDpapi(p.keyEnc)) jobs.push([p, 'keyEnc']);
+  for (const c of store.settings.mcp) for (const f of ['envEnc', 'headersEnc']) if (c[f] && !isDpapi(c[f])) jobs.push([c, f]);
+  for (const [o, f] of jobs) {
+    try {
+      await unseal(o[f], (v) => { o[f] = v; });
+    } catch {
+      // 풀리지 않는 값은 그대로 두고, 쓰는 때에 다시 넣으라고 안내한다
+    }
+  }
 }
 
 async function decryptKey(p) {
@@ -714,7 +751,9 @@ else {
     memory = new Memory(path.join(app.getPath('userData'), 'memory'));
     registerIpc();
     createWindow();
-    for (const c of mcpConfigs()) if (c.enabled) startServer(c);
+    migrateSecrets().finally(() => {
+      for (const c of mcpConfigs()) if (c.enabled) startServer(c);
+    });
     startUpdates({ app, send });
   });
   app.on('window-all-closed', () => shutdown().finally(() => app.quit()));

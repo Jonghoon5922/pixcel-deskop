@@ -1,7 +1,8 @@
 // 실제 LLM 으로 기능을 점검한다: npx electron tests/live-check.mjs [시나리오 이름 ...]
-// 앱에 등록해 둔 LLM(선택된 것)을 쓴다. API 키는 safeStorage 로 암호화되어 있어 Electron 안에서 푼다.
+// 앱에 등록해 둔 LLM(선택된 것)을 쓴다. API 키는 DPAPI(새 형식) 또는 safeStorage(예전 형식)로 암호화되어 있어 Electron 안에서 푼다.
 // 실제 설정 폴더는 읽기만 한다. 키를 푸는 데 필요한 "Local State" 만 임시 폴더에 복사하고, 시험 파일도 임시 폴더에 만든다.
 import { app, safeStorage } from 'electron';
+import { isDpapi, unprotect } from '../src/core/secret.js';
 import fs from 'node:fs/promises';
 import fsSync from 'node:fs';
 import os from 'node:os';
@@ -29,7 +30,7 @@ async function main() {
 
 const settings = JSON.parse(await fs.readFile(path.join(REAL, 'settings.json'), 'utf8'));
 const profile = settings.profiles.find((p) => p.id === settings.activeProfile) || settings.profiles[0];
-const apiKey = profile.keyEnc ? (await safeStorage.decryptStringAsync(Buffer.from(profile.keyEnc, 'base64'))).result : '';
+const apiKey = !profile.keyEnc ? '' : isDpapi(profile.keyEnc) ? await unprotect(profile.keyEnc) : (await safeStorage.decryptStringAsync(Buffer.from(profile.keyEnc, 'base64'))).result;
 const client = new LlmClient({ baseUrl: profile.baseUrl, model: profile.model, apiKey });
 console.log(`모델: ${profile.name} (${profile.model}) · 문맥 ${profile.contextTokens}`);
 

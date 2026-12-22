@@ -11,6 +11,7 @@ npm install
 npm start        # 앱 실행
 npm test         # 핵심부 테스트
 node tests/app-check.mjs [화면을 저장할 폴더]   # 실제 앱을 가짜 LLM 서버로 점검
+node tests/migrate-check.mjs                    # 예전 판 키(safeStorage)를 DPAPI 형식으로 옮기는지 점검
 npx electron tests/live-check.mjs [시나리오]    # 앱에 등록한 실제 LLM으로 점검(설정은 읽기만 한다)
 ```
 
@@ -233,7 +234,8 @@ PixelCrew는 훅으로 상태(일하는 중, 승인 대기, 끝남)와 도구 �
 
 - 설정과 대화는 `%APPDATA%\PixelDesktop`에 저장한다. API 키는 암호화하지만 대화는 암호화하지 않는다.
 - 대화 화면은 답변 하나에서 도구를 쓰면 생각 과정·도구 호출·중간 설명을 `details.work` 묶음 하나에 넣고 최종 답만 밖에 둔다. 걸린 시간은 질문의 `_ts`부터 마지막 메시지의 `_ts`까지다. 대화 목록은 날짜별 또는 폴더별(대화의 `folder`)로 묶는다. 고른 보기는 `settings.json`의 `chatGroup`에, 접은 폴더는 `foldedGroups`에 남는다.
-- API 키와 MCP 환경 변수는 Electron `safeStorage`의 비동기 API(Windows는 DPAPI)로 암호화한다. 예전 판이 동기 API로 암호화한 값도 그대로 풀리고, 운영체제가 다시 암호화하라고 하면 새로 암호화해 저장한다. 암호화된 값은 그 PC의 그 Windows 계정에서만 풀린다.
+- API 키, MCP 환경 변수와 헤더는 Windows DPAPI(현재 사용자 범위)로 암호화해 `dpapi:`로 시작하는 값으로 저장한다(`src/core/secret.js`). 데스크탑과 CLI(`pixel`)가 같은 값을 풀 수 있게 하려고 Electron `safeStorage` 대신 이 방식을 쓴다. crypt32.dll을 koffi(FFI)로 직접 부르고, koffi를 쓸 수 없으면 PowerShell로 부른다. 값은 명령줄이 아니라 표준 입력으로 넘긴다.
+- 예전 판이 `safeStorage`로 저장한 값은 앱을 켤 때 모두 DPAPI 형식으로 옮긴다(`node tests/migrate-check.mjs`로 확인). 암호화된 값은 그 PC의 그 Windows 계정에서만 풀린다. Windows가 아닌 운영체제에서는 `safeStorage`를 그대로 쓴다.
 - 읽을 수 있는 형식은 텍스트, PDF, docx, xlsx, pptx, hwpx, hwp다(`src/core/documents.js`).
   - pptx: `presentation.xml`의 순서대로 슬라이드를 읽고, 발표자 노트를 붙인다. 슬라이드 번호 필드는 뺀다.
   - hwpx: `Contents/content.hpf`의 spine 순서대로 구역을 읽는다.

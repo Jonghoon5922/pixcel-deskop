@@ -20,6 +20,7 @@
     "dompurify": "^3.5.1",
     "electron-updater": "^6.8.11",
     "fflate": "^0.8.4",
+    "koffi": "^3.5.1",
     "marked": "^18.4.2",
     "pdfjs-dist": "^6.5.438"
   },

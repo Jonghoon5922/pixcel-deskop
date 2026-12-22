@@ -17,6 +17,7 @@ import { runAgent, buildMessages } from '../src/core/agent.js';
 import { McpServer, parseConfig, resultText, toolset, commandLine } from '../src/core/mcp.js';
 import { parseHooks, runHooks } from '../src/core/hooks.js';
 import { loadInstructions, Memory } from '../src/core/context.js';
+import { protect, unprotect, isDpapi, dpapiAvailable } from '../src/core/secret.js';
 import { parseSkill, scanSkills, scanAgents, skillBody, skillFile, slashOf } from '../src/core/skills.js';
 
 let base;
@@ -1020,4 +1021,22 @@ test('Claude 연결의 시험, 거절, 잘린 도구 입력, 인증 오류를 �
   } finally {
     await api.close();
   }
+});
+
+test('비밀 값을 DPAPI 로 암호화하고 다시 푼다', { skip: !dpapiAvailable() }, async () => {
+  const text = 'sk-테스트-키 "따옴표" \n 줄바꿈';
+  const sealed = await protect(text);
+  assert.ok(isDpapi(sealed));
+  assert.ok(!sealed.includes('sk-'));
+  assert.equal(await unprotect(sealed), text);
+  // 다른 프로그램이 같은 사용자로 만든 DPAPI 값(엔트로피 없음)은 풀지 않는다
+  await assert.rejects(unprotect(`dpapi:${Buffer.from('x').toString('base64')}`), /풀지 못했습니다/);
+  // koffi 를 못 쓰는 경우의 PowerShell 경로와 서로 풀린다
+  const { execFileSync } = await import('node:child_process');
+  const viaPs = (code) => execFileSync(process.execPath, ['--input-type=module', '-e', code], { env: { ...process.env, PIXEL_DPAPI: 'powershell' }, encoding: 'utf8' }).trim();
+  const url = new URL('../src/core/secret.js', import.meta.url).href;
+  const oneLine = await protect('ffi-값');
+  assert.equal(viaPs(`const m = await import('${url}'); console.log(await m.unprotect('${oneLine}'))`), 'ffi-값');
+  const fromPs = viaPs(`const m = await import('${url}'); console.log(await m.protect('ps-값'))`);
+  assert.equal(await unprotect(fromPs), 'ps-값');
 });

@@ -1,6 +1,7 @@
 // 실제 앱을 띄워 가짜 LLM 서버로 처음부터 끝까지 써 본다: node tests/app-check.mjs [화면을 저장할 폴더]
 // 포장된 앱 점검: PIXEL_APP_EXE=dist/win-unpacked/PixelDesktop.exe node tests/app-check.mjs
 // 임시 폴더만 쓰므로 실제 설정과 대화는 건드리지 않는다.
+import { unprotect } from '../src/core/secret.js';
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
@@ -210,6 +211,12 @@ try {
 
   const saved = await fs.readFile(path.join(data, 'settings.json'), 'utf8');
   assert.ok(!saved.includes('sk-test-secret'), '키를 평문으로 저장하지 않는다');
+  // CLI(pixel)도 풀 수 있도록 Windows 에서는 DPAPI 형식으로 저장한다
+  if (process.platform === 'win32') {
+    const keyEnc = JSON.parse(saved).profiles[0].keyEnc;
+    assert.ok(keyEnc.startsWith('dpapi:'));
+    assert.equal(await unprotect(keyEnc), 'sk-test-secret');
+  }
   assert.ok(!(await js(`window.pixel.state().then(JSON.stringify)`)).includes('keyEnc'), '화면에 키를 넘기지 않는다');
   assert.ok(llm.requests.every((r) => r.auth === 'Bearer sk-test-secret'));
   await click('#server');
