@@ -1,6 +1,5 @@
 // PixelCli 의 터미널 화면: 데스크탑과 같은 색(비니 주황, 작업복 파랑)과 크루 도트 그림, 진행 표시, 마크다운 그리기.
 // 색은 터미널이 지원하는 만큼만 쓴다(트루컬러 → 16색 → 없음). NO_COLOR 를 따른다.
-import fs from 'node:fs';
 import { styleText } from 'node:util';
 
 const stdout = process.stdout;
@@ -45,106 +44,67 @@ export function width(s) {
 }
 const columns = () => Math.max(40, Math.min(stdout.columns || 80, 160));
 
-// ---------- 크루 도트 그림 ----------
+// ---------- 시작 화면 ----------
 
-let artCache;
-/** 데스크탑의 크루 그림(src/ui/crew-art.js)을 절반으로 줄여 ▀▄ 블록 줄로 만든다. 트루컬러가 아니면 null */
-export function crewArt(frame = 'stand') {
-  if (!TRUE) return null;
-  if (artCache !== undefined) return artCache;
-  try {
-    const src = fs.readFileSync(new URL('../ui/crew-art.js', import.meta.url), 'utf8');
-    const A = JSON.parse(src.match(/const CREW_ART = (\{[\s\S]*?\n\});/)[1]);
-    const f = A.frames[frame];
-    const S = 2;
-    // 2x2 칸마다 가장 많은 색(절반 이상 칠해진 칸만)
-    const grid = [];
-    for (let y = 0; y < f.length; y += S) {
-      const row = [];
-      for (let x = 0; x < Math.max(...f.map((r) => r.length)); x += S) {
-        const count = new Map();
-        let n = 0;
-        for (let dy = 0; dy < S; dy++) {
-          for (let dx = 0; dx < S; dx++) {
-            const ch = (f[y + dy] || '')[x + dx] || '.';
-            if (ch === '.') continue;
-            n++;
-            count.set(ch, (count.get(ch) || 0) + 1);
-          }
-        }
-        row.push(n * 2 >= S * S ? A.palette[A.keys.indexOf([...count].sort((a, b) => b[1] - a[1])[0][0])][0] : null);
-      }
-      grid.push(row);
-    }
-    // 빈 줄과 빈 열을 잘라 낸다
-    while (grid.length && grid[0].every((c) => !c)) grid.shift();
-    while (grid.length && grid.at(-1).every((c) => !c)) grid.pop();
-    const used = (x) => grid.some((r) => r[x]);
-    let left = 0;
-    let right = grid[0].length - 1;
-    while (left < right && !used(left)) left++;
-    while (right > left && !used(right)) right--;
-    const rows = grid.map((r) => r.slice(left, right + 1));
-    if (rows.length % 2) rows.push(rows[0].map(() => null));
-    const lines = [];
-    for (let y = 0; y < rows.length; y += 2) {
-      let line = '';
-      for (let x = 0; x < rows[y].length; x++) {
-        const top = rows[y][x];
-        const bottom = rows[y + 1][x];
-        if (top && bottom) line += `${fgSeq(top)}${bgSeq(bottom)}▀\x1b[0m`;
-        else if (top) line += `${fgSeq(top)}▀\x1b[0m`;
-        else if (bottom) line += `${fgSeq(bottom)}▄\x1b[0m`;
-        else line += ' ';
-      }
-      lines.push(line);
-    }
-    artCache = { lines, width: rows[0].length };
-  } catch {
-    artCache = null;
+/** 보이는 폭이 w 를 넘으면 앞쪽을 줄이고 … 를 붙인다(경로는 뒤가 중요하다) */
+export function clipStart(s, w) {
+  s = String(s);
+  if (width(s) <= w) return s;
+  let out = '';
+  for (const ch of [...s].reverse()) {
+    if (width(out) + width(ch) > w - 1) break;
+    out = ch + out;
   }
-  return artCache;
+  return `…${out}`;
 }
 
-// 5x5 도트 글꼴로 "PIXEL" 을 ▀▄ 블록 3줄로 쓴다
-const FONT = {
-  P: ['####.', '#...#', '####.', '#....', '#....'],
-  I: ['###', '.#.', '.#.', '.#.', '###'],
-  X: ['#...#', '.#.#.', '..#..', '.#.#.', '#...#'],
-  E: ['####', '#...', '###.', '#...', '####'],
-  L: ['#...', '#...', '#...', '#...', '####'],
-};
-export function logo(word = 'PIXEL') {
-  const rows = [0, 1, 2, 3, 4, 5].map((y) => [...word].map((ch) => (FONT[ch][y] || '.'.repeat(FONT[ch][0].length)) + '.').join(''));
-  const lines = [];
-  for (let y = 0; y < 6; y += 2) {
-    let line = '';
-    for (let x = 0; x < rows[0].length; x++) {
-      const t = rows[y][x] === '#';
-      const b = rows[y + 1][x] === '#';
-      line += t && b ? '█' : t ? '▀' : b ? '▄' : ' ';
-    }
-    lines.push(color('beanie', line.trimEnd()));
-  }
-  return lines;
+/** 둥근 테두리 상자. lines 는 [보일 글, 칠한 글] 짝(폭은 보일 글로 잰다) */
+export function box(lines) {
+  const inner = Math.min(columns() - 4, Math.max(...lines.map(([plain]) => width(plain))) + 2);
+  const edge = (l, r) => soft(`${l}${'─'.repeat(inner + 2)}${r}`);
+  const rows = lines.map(([plain, painted]) => `${soft('│')}  ${painted}${' '.repeat(Math.max(0, inner - width(plain)))}${soft('│')}`);
+  return [edge('╭', '╮'), ...rows, edge('╰', '╯')].join('\n');
 }
 
-/** 시작 화면: 왼쪽에 크루, 오른쪽에 로고와 정보 줄 */
-export function banner(info) {
-  const art = TTY && (stdout.rows || 40) >= 24 && columns() >= 60 ? crewArt() : null;
-  const right = [...(COLOR ? logo() : [bold('PIXEL')]), '', ...info];
-  if (!art) return `${right.join('\n')}\n\n`;
-  const pad = ' '.repeat(art.width);
-  const top = Math.max(0, Math.floor((art.lines.length - right.length) / 2));
-  const n = Math.max(art.lines.length, right.length + top);
-  const out = [];
-  for (let i = 0; i < n; i++) out.push(`  ${art.lines[i] || pad}   ${right[i - top] ?? ''}`.trimEnd());
-  return `${out.join('\n')}\n\n`;
+/** 시작할 때 한 번 보이는 상자 */
+export function welcome({ version, profile, model, folder, resumed }) {
+  const max = Math.min(columns() - 12, 70);
+  const rows = [
+    [`✻ 픽셀 데스크탑 CLI  v${version}`, `${color('beanie', '✻')} ${bold('픽셀 데스크탑 CLI')}  ${soft(`v${version}`)}`],
+    ['', ''],
+    [`  모델  ${profile} · ${model}`, `  ${soft('모델')}  ${profile} ${soft(`· ${model}`)}`],
+  ];
+  const f = folder ? clipStart(folder, max - 8) : '폴더 없이 대화합니다';
+  rows.push([`  폴더  ${f}`, `  ${soft('폴더')}  ${folder ? f : soft(f)}`]);
+  if (resumed) {
+    const t = clipStart(resumed, max - 8);
+    rows.push([`  이어서  ${t}`, `  ${soft('이어서')}  ${t}`]);
+  }
+  return `${box(rows)}\n  ${soft('/help 명령 · /model 연결 바꾸기 · Ctrl+C 멈추기')}\n\n`;
+}
+
+/** 입력 칸 위의 가는 선 */
+export const rule = () => soft('─'.repeat(columns()));
+
+/** 보낸 질문을 옅은 바탕 띠로 다시 그린다 */
+export function userBlock(text) {
+  const cols = columns();
+  return `${String(text)
+    .split('\n')
+    .map((l, i) => {
+      const body = `${i === 0 ? '› ' : '  '}${l}`;
+      if (!COLOR) return body;
+      const w = width(body);
+      const pad = cols - (w % cols || cols);
+      const bg = TRUE ? bgSeq('#262d38') : '\x1b[100m';
+      return `${bg}${color('beanie', body.slice(0, 2))}${color('ink', body.slice(2))}${' '.repeat(pad)}\x1b[49m`;
+    })
+    .join('\n')}\n`;
 }
 
 // ---------- 출력과 진행 표시 ----------
 
-const FRAMES = ['▖', '▘', '▝', '▗'];
+const FRAMES = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢'];
 
 /** 줄 단위 출력. 진행 표시(한 줄)가 떠 있으면 지우고 쓴 뒤 다시 그린다 */
 export class Screen {
@@ -172,7 +132,7 @@ export class Screen {
   draw() {
     if (!TTY || !this.spin) return;
     const sec = Math.floor((Date.now() - this.spin.start) / 1000);
-    const line = `  ${color('beanie', FRAMES[this.i++ % FRAMES.length])} ${soft(`${this.spin.text}${sec ? ` · ${sec}초` : ''}`)}`;
+    const line = `${color('beanie', FRAMES[this.i++ % FRAMES.length])} ${color('beanie', this.spin.text)} ${soft(`(${sec ? `${sec}초 · ` : ''}Ctrl+C 멈춤)`)}`;
     stdout.write(`\r\x1b[2K${line}`);
     this.shown = true;
   }

@@ -11,7 +11,7 @@ import readline from 'node:readline';
 import { parseArgs } from 'node:util';
 import { Workspace, dataDir } from '../core/workspace.js';
 import { choiceOf } from '../core/tools.js';
-import { Markdown, Screen, banner, bold, color, dim as faint, soft } from './ui.js';
+import { Markdown, Screen, bold, color, dim as faint, rule, soft, userBlock, welcome, width } from './ui.js';
 
 const VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
@@ -135,11 +135,14 @@ class TurnView {
     this.thinkStart = 0;
     this.streamed = false;
     this.paused = false;
+    this.tools = new Map(); // 실행 중인 도구 ID → { label, steps }
     this.screen.write('\n');
+    this.fresh = true; // 아직 아무것도 그리지 않았는지(빈 줄을 겹치지 않게)
     this.screen.status('생각하는 중');
   }
 
   write(s) {
+    if (s) this.fresh = false;
     this.screen.write(s);
   }
 
@@ -148,7 +151,7 @@ class TurnView {
     if (!this.thinkStart) return;
     if (this.thinkMd) this.write(this.thinkMd.end());
     const sec = Math.max(1, Math.round((Date.now() - this.thinkStart) / 1000));
-    if (!this.think) this.write(`  ${color('beanie', '✻')} ${soft(`생각 ${sec}초 · ${this.thinkChars.toLocaleString('ko')}자  (/think 로 펼쳐 봅니다)`)}\n`);
+    if (!this.think) this.write(`${soft(`✻ ${sec}초 동안 생각했습니다 · /think 로 펼쳐 봅니다`)}\n`);
     this.thinkStart = 0;
     this.thinkMd = null;
     this.thinkChars = 0;
@@ -158,7 +161,7 @@ class TurnView {
     if (!this.md) {
       if (this.toolsShown) this.write('\n');
       this.toolsShown = false;
-      this.md = new Markdown({ first: `${color('beanie', '●')} `, rest: '  ' });
+      this.md = new Markdown({ first: `${color('ink', '●')} `, rest: '  ' });
     }
     return this.md;
   }
@@ -194,26 +197,36 @@ class TurnView {
       this.streamed = false;
       if (e.message.tool_calls?.length) this.status('도구를 쓰는 중');
     } else if (e.type === 'message' && e.message._hook) {
-      this.write(`  ${color('beanie', '✦')} ${soft(e.message.content)}\n`);
+      this.write(`${soft(`✦ ${e.message.content}`)}\n`);
     } else if (e.type === 'tool-start') {
       this.endThink();
       this.endAnswer();
       const label = toolLabel(e.name, e.args, e.label);
-      this.write(`  ${color('suit', '▸')} ${label}\n`);
-      this.toolsShown = true;
+      this.tools.set(e.id, { label, steps: [] });
       this.status(label);
     } else if (e.type === 'tool-end') {
+      // 끝난 뒤에 한 번에 그린다: ● 도구 줄(성공 초록, 실패 빨강)과 ⎿ 결과 줄
       const m = e.message;
-      this.write(`    ${m._ok ? soft(`└ ${m._summary || '완료'}`) : color('bad', `└ ${m._summary || '실패'}`)}\n`);
-      this.status('생각하는 중');
+      const t = this.tools.get(m.tool_call_id) || { label: toolLabel(m._name, {}, m._label), steps: [] };
+      this.tools.delete(m.tool_call_id);
+      const [name, ...rest] = t.label.split(': ');
+      const head = rest.length ? `${bold(name)}${soft('(')}${rest.join(': ')}${soft(')')}` : bold(t.label);
+      const lines = [`${color(m._ok ? 'good' : 'bad', '●')} ${head}`];
+      for (const step of t.steps) lines.push(`  ${soft('⎿')}  ${soft(step)}`);
+      lines.push(`  ${soft('⎿')}  ${m._ok ? soft(m._summary || '완료') : color('bad', m._summary || '실패')}`);
+      this.write(`${lines.join('\n')}\n`);
+      this.toolsShown = true;
+      this.status(this.tools.size ? [...this.tools.values()].at(-1).label : '생각하는 중');
     } else if (e.type === 'sub-step') {
-      this.write(`      ${soft(`· ${toolLabel(e.name, e.args, e.label)}`)}\n`);
+      const label = toolLabel(e.name, e.args, e.label);
+      this.tools.get(e.parent)?.steps.push(label);
+      this.status(label);
     } else if (e.type === 'skill') {
-      this.write(`  ${color('beanie', '✦')} ${soft(`스킬 적용: ${e.name}`)}\n`);
+      this.write(`${soft(`✦ 스킬 적용: ${e.name}`)}\n`);
     } else if (e.type === 'context') {
       const files = e.files.map((f) => (f === '내 지침' ? f : f.split(/[\\/]/).slice(-2).join('/')));
       const what = [...files, e.memories ? `기억 ${e.memories}개` : ''].filter(Boolean).join(', ');
-      if (what) this.write(`  ${color('beanie', '✦')} ${soft(`적용: ${what}`)}\n`);
+      if (what) this.write(`${soft(`✦ 적용: ${what}`)}\n`);
     }
   }
 
@@ -249,8 +262,8 @@ class TurnView {
     }
     if (chat.context && this.contextTokens && chat.context / this.contextTokens >= 0.01) parts.push(`문맥 ${Math.round((chat.context / this.contextTokens) * 100)}%`);
     const note = endNote(end);
-    if (note) this.write(`${color(end.status === 'error' ? 'bad' : 'beanie', `  ${end.status === 'error' ? '✕' : '■'} ${note}`)}\n`);
-    this.write(`  ${soft(`─ ${parts.join(' · ')}`)}\n\n`);
+    if (note) this.write(`${color(end.status === 'error' ? 'bad' : 'beanie', `${end.status === 'error' ? '✕' : '■'} ${note}`)}\n`);
+    this.write(`${soft(`  ${parts.join(' · ')}`)}\n\n`);
   }
 
   close() {
@@ -311,17 +324,17 @@ class Session {
     }
     const noAlways = info.builtin && NO_ALWAYS.has(info.tool);
     this.view?.pause();
-    const bar = color('beanie', '┃');
+    const bar = color('beanie', '│');
     const body = approvalText(info)
       .split('\n')
       .map((l, i) => (i === 0 ? bold(l) : info.tool === 'edit_file' && /^[-+] /.test(l) ? color(l[0] === '-' ? 'bad' : 'good', l) : l));
-    out(`\n  ${bar} ${color('beanie', bold('승인이 필요합니다'))}${info.agent ? dim(`  하위 작업: ${info.agent}`) : ''}\n${body.map((l) => `  ${bar} ${l}`).join('\n')}\n`);
+    out(`${this.view && !this.view.fresh ? '\n' : ''}${bar} ${color('beanie', bold('승인이 필요합니다'))}${info.agent ? dim(`  하위 작업: ${info.agent}`) : ''}\n${body.map((l) => `${bar} ${l}`).join('\n')}\n`);
     const key2 = (k, t) => `${color('beanie', `[${k}]`)} ${t}`;
     const choices = noAlways ? `${key2('y', '실행')}  ${key2('n', '거부')}` : `${key2('y', '한 번')}  ${key2('a', '이번 실행 동안 항상')}  ${key2('n', '거부')}`;
-    out(`  ${bar} ${choices}\n`);
+    out(`${bar} ${choices}\n`);
     const pick = async () => {
       for (;;) {
-        const raw = await this.ask(`  ${bar} ${color('beanie', '›')} `, signal);
+        const raw = await this.ask(`${bar} ${color('beanie', '›')} `, signal);
         if (raw === null || signal?.aborted) return 'stopped';
         const a = raw.trim().toLowerCase();
         if (a === 'y' || a === 'ㅛ') return 'once';
@@ -333,7 +346,7 @@ class Session {
       }
     };
     const answer = await pick();
-    out(`  ${bar} ${answer === 'deny' ? color('bad', '거부했습니다') : answer === 'stopped' ? soft('멈췄습니다') : color('good', answer === 'always' ? '이번 실행 동안 항상 허용합니다' : '허용했습니다')}\n\n`);
+    out(`${bar} ${answer === 'deny' ? color('bad', '거부했습니다') : answer === 'stopped' ? soft('멈췄습니다') : color('good', answer === 'always' ? '이번 실행 동안 항상 허용합니다' : '허용했습니다')}\n\n`);
     this.view?.resume();
     return answer;
   }
@@ -584,30 +597,31 @@ async function main(argv) {
     out(`\n  ${soft('끝내려면 Ctrl+C 를 한 번 더 누르거나 /exit 를 입력하세요.')}\n`);
     rl.prompt();
   });
-  out(
-    banner([
-      `${bold('픽셀 데스크탑 CLI')} ${soft(`v${VERSION}`)}`,
-      `${color('suit', '●')} ${profile.name} ${soft(`· ${profile.model}`)}`,
-      `${color('suit', '▸')} ${session.chat.folder || soft('폴더 없이 대화합니다')}`,
-      ...(picked.isNew ? [] : [`${color('suit', '↻')} 이어서: ${session.chat.title}`]),
-      soft('/help 명령 · Ctrl+C 멈추기 · 줄 끝 \\ 로 줄바꿈'),
-    ]),
-  );
+  out(welcome({ version: VERSION, profile: profile.name, model: profile.model, folder: session.chat.folder, resumed: picked.isNew ? '' : session.chat.title }));
+  const tty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
+  /** 입력한 줄이 화면에서 차지한 줄 수 */
+  const rowsOf = (lines) => lines.reduce((n, l) => n + Math.max(1, Math.ceil((2 + width(l)) / (process.stdout.columns || 80))), 0);
 
   let next = prompt;
   for (;;) {
     let text = next;
     next = '';
     if (!text) {
+      if (tty) out(`${rule()}\n`);
       text = await lineOf(`${color('beanie', '›')} `);
       if (text === null) break;
+      const typed = [text];
       // 줄 끝 \ 로 여러 줄 입력
       while (text.endsWith('\\')) {
         const more = await lineOf(`${color('beanie', '·')} `);
         if (more === null) break;
+        typed.push(more);
         text = `${text.slice(0, -1)}\n${more}`;
       }
-    }
+      // 선과 입력 줄을 지우고, 보낸 질문을 옅은 바탕 띠로 다시 그린다
+      if (tty && text.trim()) out(`\x1b[${rowsOf(typed) + 1}A\r\x1b[J${userBlock(text)}`);
+      else if (tty) out(`\x1b[${rowsOf(typed) + 1}A\r\x1b[J`);
+    } else if (tty) out(userBlock(text));
     quitAsked = false;
     const t = text.trim();
     if (!t) continue;
