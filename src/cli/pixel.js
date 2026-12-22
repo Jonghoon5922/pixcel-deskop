@@ -8,9 +8,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { parseArgs, styleText } from 'node:util';
+import { parseArgs } from 'node:util';
 import { Workspace, dataDir } from '../core/workspace.js';
 import { choiceOf } from '../core/tools.js';
+import { Markdown, Screen, banner, bold, color, dim as faint, soft } from './ui.js';
 
 const VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
@@ -95,8 +96,9 @@ function parse(argv) {
 
 const out = (s) => process.stdout.write(s);
 const err = (s) => process.stderr.write(s);
-const dim = (s, stream = process.stdout) => styleText('dim', s, { stream });
-const paint = (fmt, s, stream = process.stdout) => styleText(fmt, s, { stream });
+const dim = (s) => soft(s);
+const PAINT = { red: 'bad', yellow: 'beanie', green: 'good', cyan: 'suit' };
+const paint = (fmt, s, stream = process.stdout) => (stream === process.stdout || stream.isTTY ? (fmt === 'bold' ? bold(s) : color(PAINT[fmt] || 'ink', s)) : s);
 
 function approvalText(a) {
   const x = a.args || {};
@@ -116,6 +118,146 @@ function approvalText(a) {
   return `${a.label}\n${JSON.stringify(x, null, 2)}`;
 }
 
+// ---------- 대화형 화면 ----------
+
+/** 답변 하나를 그린다: 진행 표시, 생각 과정(접어서), 도구 줄, 마크다운 답, 끝난 뒤 시간·토큰 */
+class TurnView {
+  constructor(screen, { think = false, usage = null, contextTokens = 0 } = {}) {
+    this.screen = screen;
+    this.think = think;
+    this.usageBefore = usage;
+    this.contextTokens = contextTokens;
+    this.start = Date.now();
+    this.before = null;
+    this.md = null;
+    this.thinkMd = null;
+    this.thinkChars = 0;
+    this.thinkStart = 0;
+    this.streamed = false;
+    this.paused = false;
+    this.screen.write('\n');
+    this.screen.status('생각하는 중');
+  }
+
+  write(s) {
+    this.screen.write(s);
+  }
+
+  /** 생각을 마쳤으면 한 줄로 알린다 */
+  endThink() {
+    if (!this.thinkStart) return;
+    if (this.thinkMd) this.write(this.thinkMd.end());
+    const sec = Math.max(1, Math.round((Date.now() - this.thinkStart) / 1000));
+    if (!this.think) this.write(`  ${color('beanie', '✻')} ${soft(`생각 ${sec}초 · ${this.thinkChars.toLocaleString('ko')}자  (/think 로 펼쳐 봅니다)`)}\n`);
+    this.thinkStart = 0;
+    this.thinkMd = null;
+    this.thinkChars = 0;
+  }
+
+  answer() {
+    if (!this.md) {
+      if (this.toolsShown) this.write('\n');
+      this.toolsShown = false;
+      this.md = new Markdown({ first: `${color('beanie', '●')} `, rest: '  ' });
+    }
+    return this.md;
+  }
+
+  endAnswer() {
+    if (this.md) {
+      this.write(this.md.end());
+      this.md = null;
+      this.write('\n');
+    }
+  }
+
+  on(e) {
+    if (e.type === 'delta') {
+      if (e.reasoning) {
+        if (!this.thinkStart) this.thinkStart = Date.now();
+        this.thinkChars += e.reasoning.length;
+        if (this.think) {
+          this.thinkMd ||= new Markdown({ first: `${color('beanie', '✻')} `, rest: `${soft('│')} ` });
+          this.write(faint(this.thinkMd.push(e.reasoning)));
+        } else this.status(`생각하는 중 · ${this.thinkChars.toLocaleString('ko')}자`);
+      }
+      if (e.text) {
+        this.endThink();
+        this.write(this.answer().push(e.text));
+        this.streamed = true;
+        this.status('답을 쓰는 중');
+      }
+    } else if (e.type === 'message' && e.message.role === 'assistant') {
+      this.endThink();
+      if (!this.streamed && e.message.content) this.write(this.answer().push(e.message.content));
+      this.endAnswer();
+      this.streamed = false;
+      if (e.message.tool_calls?.length) this.status('도구를 쓰는 중');
+    } else if (e.type === 'message' && e.message._hook) {
+      this.write(`  ${color('beanie', '✦')} ${soft(e.message.content)}\n`);
+    } else if (e.type === 'tool-start') {
+      this.endThink();
+      this.endAnswer();
+      const label = toolLabel(e.name, e.args, e.label);
+      this.write(`  ${color('suit', '▸')} ${label}\n`);
+      this.toolsShown = true;
+      this.status(label);
+    } else if (e.type === 'tool-end') {
+      const m = e.message;
+      this.write(`    ${m._ok ? soft(`└ ${m._summary || '완료'}`) : color('bad', `└ ${m._summary || '실패'}`)}\n`);
+      this.status('생각하는 중');
+    } else if (e.type === 'sub-step') {
+      this.write(`      ${soft(`· ${toolLabel(e.name, e.args, e.label)}`)}\n`);
+    } else if (e.type === 'skill') {
+      this.write(`  ${color('beanie', '✦')} ${soft(`스킬 적용: ${e.name}`)}\n`);
+    } else if (e.type === 'context') {
+      const files = e.files.map((f) => (f === '내 지침' ? f : f.split(/[\\/]/).slice(-2).join('/')));
+      const what = [...files, e.memories ? `기억 ${e.memories}개` : ''].filter(Boolean).join(', ');
+      if (what) this.write(`  ${color('beanie', '✦')} ${soft(`적용: ${what}`)}\n`);
+    }
+  }
+
+  status(text) {
+    if (!this.paused) this.screen.status(text);
+  }
+
+  /** 승인을 물을 때 진행 표시를 멈춘다 */
+  pause() {
+    this.endThink();
+    if (this.md) this.write(this.md.end());
+    this.md = null;
+    this.paused = true;
+    this.screen.done();
+  }
+
+  resume() {
+    this.paused = false;
+    this.screen.status('도구를 쓰는 중');
+  }
+
+  finish(end, chat) {
+    this.endThink();
+    this.endAnswer();
+    this.screen.done();
+    const sec = ((Date.now() - this.start) / 1000).toFixed(1);
+    const parts = [`${sec}초`];
+    const u = end.usage;
+    if (u && this.usageBefore) {
+      const i = u.input - this.usageBefore.input;
+      const o = u.output - this.usageBefore.output;
+      if (i || o) parts.push(`입력 ${i.toLocaleString('ko')} · 출력 ${o.toLocaleString('ko')} 토큰`);
+    }
+    if (chat.context && this.contextTokens && chat.context / this.contextTokens >= 0.01) parts.push(`문맥 ${Math.round((chat.context / this.contextTokens) * 100)}%`);
+    const note = endNote(end);
+    if (note) this.write(`${color(end.status === 'error' ? 'bad' : 'beanie', `  ${end.status === 'error' ? '✕' : '■'} ${note}`)}\n`);
+    this.write(`  ${soft(`─ ${parts.join(' · ')}`)}\n\n`);
+  }
+
+  close() {
+    this.screen.done();
+  }
+}
+
 // ---------- 실행 ----------
 
 class Session {
@@ -128,6 +270,8 @@ class Session {
     this.ask = ask; // 대화형 승인 질문(없으면 묻지 않는다)
     this.started = false; // SessionStart 를 보냈는지
     this.allowed = new Set(); // 이번 실행 동안 "항상 허용"한 도구
+    this.screen = new Screen();
+    this.think = false; // 생각 과정을 펼쳐 보일지(/think)
     this.ctl = null;
     this.approvals = new Map(); // stream-json 에서 답을 기다리는 승인 ID → resolve
   }
@@ -166,19 +310,32 @@ class Session {
       return 'deny';
     }
     const noAlways = info.builtin && NO_ALWAYS.has(info.tool);
-    out(`\n${paint('yellow', '승인이 필요합니다')}${info.agent ? dim(` (하위 작업: ${info.agent})`) : ''}\n${approvalText(info).replace(/^/gm, '  ')}\n`);
-    const choices = noAlways ? '[y] 실행  [n] 거부' : '[y] 한 번  [a] 이번 실행 동안 항상  [n] 거부';
-    for (;;) {
-      const raw = await this.ask(`${choices} › `, signal);
-      if (raw === null || signal?.aborted) return 'stopped';
-      const a = raw.trim().toLowerCase();
-      if (a === 'y' || a === 'ㅛ') return 'once';
-      if ((a === 'a' || a === 'ㅁ') && !noAlways) {
-        this.allowed.add(key);
-        return 'always';
+    this.view?.pause();
+    const bar = color('beanie', '┃');
+    const body = approvalText(info)
+      .split('\n')
+      .map((l, i) => (i === 0 ? bold(l) : info.tool === 'edit_file' && /^[-+] /.test(l) ? color(l[0] === '-' ? 'bad' : 'good', l) : l));
+    out(`\n  ${bar} ${color('beanie', bold('승인이 필요합니다'))}${info.agent ? dim(`  하위 작업: ${info.agent}`) : ''}\n${body.map((l) => `  ${bar} ${l}`).join('\n')}\n`);
+    const key2 = (k, t) => `${color('beanie', `[${k}]`)} ${t}`;
+    const choices = noAlways ? `${key2('y', '실행')}  ${key2('n', '거부')}` : `${key2('y', '한 번')}  ${key2('a', '이번 실행 동안 항상')}  ${key2('n', '거부')}`;
+    out(`  ${bar} ${choices}\n`);
+    const pick = async () => {
+      for (;;) {
+        const raw = await this.ask(`  ${bar} ${color('beanie', '›')} `, signal);
+        if (raw === null || signal?.aborted) return 'stopped';
+        const a = raw.trim().toLowerCase();
+        if (a === 'y' || a === 'ㅛ') return 'once';
+        if ((a === 'a' || a === 'ㅁ') && !noAlways) {
+          this.allowed.add(key);
+          return 'always';
+        }
+        if (a === 'n' || a === 'ㅜ' || a === '') return 'deny';
       }
-      if (a === 'n' || a === 'ㅜ' || a === '') return 'deny';
-    }
+    };
+    const answer = await pick();
+    out(`  ${bar} ${answer === 'deny' ? color('bad', '거부했습니다') : answer === 'stopped' ? soft('멈췄습니다') : color('good', answer === 'always' ? '이번 실행 동안 항상 허용합니다' : '허용했습니다')}\n\n`);
+    this.view?.resume();
+    return answer;
   }
 
   /** 질문 하나를 보내고 답이 끝날 때까지 기다린다. end 이벤트를 돌려준다 */
@@ -193,43 +350,21 @@ class Session {
       this.chat.lastError = undefined;
       this.ws.store.save(this.chat);
       let streamed = false; // 이번 답을 조각으로 이미 출력했는지
-      let reasoning = false;
+      const talk = this.format === 'text' && !this.opts.print; // 대화형은 화면(TurnView)이 그린다
+      if (talk) this.view = new TurnView(this.screen, { think: this.think, usage: { ...(this.chat.usage || { input: 0, output: 0 }) }, contextTokens: this.profile.contextTokens });
       const on = (e) => {
         if (e.type === 'message' || e.type === 'tool-end') this.ws.store.save(this.chat);
         this.emit(e);
         if (this.format === 'stream-json') return;
-        const talk = this.format === 'text' && !this.opts.print; // 대화형만 과정을 보여 준다
-        if (e.type === 'delta') {
-          if (e.reasoning && talk) {
-            if (!reasoning) out(dim('생각: '));
-            reasoning = true;
-            out(dim(e.reasoning));
-          }
-          if (e.text) {
-            if (reasoning && talk) out('\n\n');
-            reasoning = false;
-            if (this.format === 'text') out(e.text);
-            streamed = true;
-          }
+        if (talk) return this.view.on(e);
+        // -p: 답만 그대로 출력한다
+        if (e.type === 'delta' && e.text) {
+          if (this.format === 'text') out(e.text);
+          streamed = true;
         } else if (e.type === 'message' && e.message.role === 'assistant') {
           if (!streamed && e.message.content && this.format === 'text') out(e.message.content);
           if ((streamed || e.message.content) && this.format === 'text') out('\n');
           streamed = false;
-          reasoning = false;
-        } else if (e.type === 'message' && e.message._hook && talk) {
-          out(dim(`${e.message.content}\n`));
-        } else if (e.type === 'tool-start' && talk) {
-          out(paint('cyan', `● ${toolLabel(e.name, e.args, e.label)}\n`));
-        } else if (e.type === 'tool-end' && talk) {
-          const m = e.message;
-          out(dim(`  ${m._ok ? '└' : paint('red', '└ 실패')} ${m._summary || ''}\n`));
-        } else if (e.type === 'sub-step' && talk) {
-          out(dim(`  → ${toolLabel(e.name, e.args, e.label)}\n`));
-        } else if (e.type === 'skill' && talk) {
-          out(dim(`스킬 적용: ${e.name}\n`));
-        } else if (e.type === 'context' && talk) {
-          const files = e.files.map((f) => (f === '내 지침' ? f : f.split(/[\\/]/).slice(-2).join('/')));
-          out(dim(`적용: ${[...files, e.memories ? `기억 ${e.memories}개` : ''].filter(Boolean).join(', ')}\n`));
         }
       };
       const end = await this.ws.runTurn(this.chat, {
@@ -240,6 +375,7 @@ class Session {
         on,
         approve: (info, signal) => this.approve(info, signal),
       });
+      if (talk) this.view.finish(end, this.chat);
       this.started = true;
       this.isNew = false;
       this.chat.lastError = end.status === 'error' ? end.error : undefined;
@@ -247,6 +383,8 @@ class Session {
       this.emit(end);
       return end;
     } finally {
+      this.view?.close();
+      this.view = null;
       this.ctl = null;
       release();
     }
@@ -314,8 +452,9 @@ function listChats(ws, json) {
   if (!list.length) return out('대화가 없습니다.\n');
   for (const c of list.slice(0, 30)) {
     const when = new Date(c.updated).toLocaleString('ko', { dateStyle: 'short', timeStyle: 'short' });
-    out(`${c.id.slice(0, 8)}  ${dim(when)}  ${c.title}${c.folder ? dim(`  ${c.folder}`) : ''}\n`);
+    out(`${color('beanie', c.id.slice(0, 8))}  ${dim(when.padEnd(16))}  ${c.title}${c.folder ? dim(`  ${c.folder}`) : ''}\n`);
   }
+  if (process.stdout.isTTY) out(dim(`\n이어서 하기: pixel -r <ID 앞부분>   이 폴더의 마지막 대화: pixel -c\n`));
 }
 
 async function main(argv) {
@@ -366,9 +505,9 @@ async function main(argv) {
   const session = new Session({ ws, profile, chat: picked.chat || newChat(), isNew: picked.isNew, opts, ask });
   const waitMcp = async () => {
     if (opts['no-mcp'] || !ws.mcpConfigs().some((c) => c.enabled)) return;
-    if (interactive) out(dim('MCP 서버를 켜는 중…\r'));
+    if (interactive) session.screen.status('MCP 서버를 켜는 중');
     await ws.serversSettled();
-    if (interactive) out('                      \r');
+    if (interactive) session.screen.done();
   };
   const sendOne = async (text) => {
     await waitMcp();
@@ -442,23 +581,29 @@ async function main(argv) {
     }
     if (quitAsked) rl.close();
     quitAsked = true;
-    out(dim('\n끝내려면 Ctrl+C 를 한 번 더 누르거나 /exit 를 입력하세요.\n'));
+    out(`\n  ${soft('끝내려면 Ctrl+C 를 한 번 더 누르거나 /exit 를 입력하세요.')}\n`);
     rl.prompt();
   });
-  out(`${paint('bold', '픽셀')} ${dim(`${VERSION} · ${profile.name} (${profile.model})`)}\n`);
-  out(dim(`${session.chat.folder ? `폴더: ${session.chat.folder}` : '폴더 없이 대화합니다'}${picked.isNew ? '' : ` · 이어서: ${session.chat.title}`}\n`));
-  out(dim('/help 로 명령을 봅니다. 줄 끝에 \\ 를 쓰면 다음 줄로 이어 씁니다.\n\n'));
+  out(
+    banner([
+      `${bold('픽셀 데스크탑 CLI')} ${soft(`v${VERSION}`)}`,
+      `${color('suit', '●')} ${profile.name} ${soft(`· ${profile.model}`)}`,
+      `${color('suit', '▸')} ${session.chat.folder || soft('폴더 없이 대화합니다')}`,
+      ...(picked.isNew ? [] : [`${color('suit', '↻')} 이어서: ${session.chat.title}`]),
+      soft('/help 명령 · Ctrl+C 멈추기 · 줄 끝 \\ 로 줄바꿈'),
+    ]),
+  );
 
   let next = prompt;
   for (;;) {
     let text = next;
     next = '';
     if (!text) {
-      text = await lineOf(paint('green', '› '));
+      text = await lineOf(`${color('beanie', '›')} `);
       if (text === null) break;
       // 줄 끝 \ 로 여러 줄 입력
       while (text.endsWith('\\')) {
-        const more = await lineOf(paint('green', '  '));
+        const more = await lineOf(`${color('beanie', '·')} `);
         if (more === null) break;
         text = `${text.slice(0, -1)}\n${more}`;
       }
@@ -468,37 +613,48 @@ async function main(argv) {
     if (!t) continue;
     if (t === '/exit' || t === '/quit') break;
     if (t === '/help') {
-      out('/new          새 대화를 시작합니다\n/model [이름]  연결을 보거나 바꿉니다\n/exit         끝냅니다\n/<스킬> 할 일  스킬을 골라 시킵니다\nCtrl+C        답변을 멈춥니다(두 번 누르면 끝냅니다)\n');
+      const rows = [
+        ['/new', '새 대화를 시작합니다'],
+        ['/model [이름]', '연결을 보거나 바꿉니다'],
+        ['/think', `생각 과정을 ${session.think ? '접습니다' : '펼쳐 보입니다'}`],
+        ['/<스킬> 할 일', '스킬을 골라 시킵니다'],
+        ['/exit', '끝냅니다'],
+        ['Ctrl+C', '답변을 멈춥니다(두 번 누르면 끝냅니다)'],
+        ['줄 끝 \\', '다음 줄로 이어 씁니다'],
+      ];
+      out(`\n${rows.map(([k, v]) => `  ${color('beanie', k.padEnd(14))}${v}`).join('\n')}\n\n`);
+      continue;
+    }
+    if (t === '/think') {
+      session.think = !session.think;
+      out(`  ${color('beanie', '✻')} ${soft(session.think ? '생각 과정을 펼쳐 보입니다.' : '생각 과정을 한 줄로 접습니다.')}\n\n`);
       continue;
     }
     if (t === '/new') {
       await session.close();
       Object.assign(session, { chat: newChat(), isNew: true, started: false });
-      out(dim('새 대화를 시작합니다.\n'));
+      out(`  ${color('suit', '●')} ${soft('새 대화를 시작합니다.')}\n\n`);
       continue;
     }
     if (t === '/model' || t.startsWith('/model ')) {
       const name = t.slice(6).trim();
       if (!name) {
-        out(ws.settings.profiles.map((p) => `${p.id === session.profile.id ? '●' : ' '} ${p.name} (${p.model})`).join('\n') + '\n');
+        out(ws.settings.profiles.map((p) => `  ${p.id === session.profile.id ? color('beanie', '●') : ' '} ${p.name} ${soft(`(${p.model})`)}`).join('\n') + '\n\n');
         continue;
       }
       try {
         session.profile = pickProfile(ws, name);
-        out(dim(`이제 ${session.profile.name} (${session.profile.model}) 로 답합니다.\n`));
+        out(`  ${color('beanie', '●')} ${soft(`이제 ${session.profile.name} (${session.profile.model}) 로 답합니다.`)}\n\n`);
       } catch (e) {
-        out(`${paint('red', e.message)}\n`);
+        out(`  ${color('bad', `✕ ${e.message}`)}\n\n`);
       }
       continue;
     }
     try {
-      const end = await sendOne(text);
-      const note = endNote(end);
-      if (note) out(`${paint(end.status === 'error' ? 'red' : 'yellow', note)}\n`);
-      if (end.usage) out(dim(`토큰 ${end.usage.input.toLocaleString('ko')} 입력 · ${end.usage.output.toLocaleString('ko')} 출력 · ${session.chat.id.slice(0, 8)}\n`));
-      out('\n');
+      await sendOne(text);
     } catch (e) {
-      out(`${paint('red', e.message)}\n`);
+      session.view?.close();
+      out(`  ${color('bad', `✕ ${e.message}`)}\n\n`);
     }
     if (closed && !queue.length) break;
   }
