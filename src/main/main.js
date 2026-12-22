@@ -8,7 +8,7 @@ import { normalizeAnthropicUrl } from '../core/anthropic.js';
 import { dpapiAvailable, isDpapi, protect, unprotect } from '../core/secret.js';
 import { commandLine, parseConfig } from '../core/mcp.js';
 import { EVENTS, HookConfigError, parseHooks } from '../core/hooks.js';
-import { CHOICES, modeOf } from '../core/tools.js';
+import { CHOICES, choiceOf, modeOf } from '../core/tools.js';
 import { loadInstructions, MemoryError, INSTRUCTION_FILES } from '../core/context.js';
 import { Workspace } from '../core/workspace.js';
 import { shimText, userPath } from '../core/userpath.js';
@@ -179,7 +179,8 @@ function askApproval(chat, info, signal) {
 
 // 명령 실행은 매번 내용이 달라 "항상 허용"을 승인 창에서 주지 않는다. 설정에서 직접 바꿀 수는 있다
 const NO_ALWAYS = new Set(['run_command']);
-const builtinState = () => Object.entries(CHOICES).map(([name, c]) => ({ name, title: c.title, mode: modeOf(name, store.settings.builtin) }));
+const builtinState = () =>
+  Object.entries(CHOICES).map(([name, c]) => ({ name, title: c.title, mode: modeOf(name, store.settings.builtin), note: name === 'browser' && !ws.browser.available ? '이 PC에서 Edge나 Chrome을 찾지 못해 쓸 수 없습니다' : '' }));
 
 // ---------- 지침과 기억 ----------
 
@@ -605,7 +606,7 @@ function registerIpc() {
     if (!a || !['once', 'always', 'deny'].includes(answer)) return;
     if (answer === 'always' && a.info.builtin) {
       if (NO_ALWAYS.has(a.info.tool)) return;
-      store.settings.builtin = { ...store.settings.builtin, [a.info.tool]: 'auto' };
+      store.settings.builtin = { ...store.settings.builtin, [choiceOf(a.info.tool)]: 'auto' };
       store.saveSettings();
       send('builtin', builtinState());
     } else if (answer === 'always') {

@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import readline from 'node:readline';
 import { fakeLlm } from './fake-llm.js';
 import { dpapiAvailable, protect } from '../src/core/secret.js';
+import { Browser, findBrowser } from '../src/core/browser.js';
 
 const APP = process.env.PIXEL_APP_EXE ? path.resolve(process.env.PIXEL_APP_EXE) : null;
 const CLI = APP ? path.join(path.dirname(APP), 'resources', 'app', 'src', 'cli', 'pixel.js') : path.join(import.meta.dirname, '..', 'src', 'cli', 'pixel.js');
@@ -24,6 +25,7 @@ const llm = await fakeLlm((b) => {
   if (last.role === 'tool') return { text: `도구 결과를 봤습니다: ${String(last.content).slice(0, 40)}` };
   if (q.includes('기록')) return { text: `질문 ${users.length}개를 받았습니다.` };
   if (q.includes('메모')) return { calls: [['read_document', { path: '메모.txt' }]] };
+  if (q.includes('웹 페이지')) return { calls: [['browser_open', { url: `${llm.url}/v1/models` }]] };
   if (q.includes('쓰기')) return { calls: [['write_file', { path: '결과.txt', content: '완료' }]] };
   return { reasoning: '인사한다.', text: '안녕하세요, 픽셀입니다.' };
 });
@@ -47,7 +49,7 @@ const hookScript = path.join(data, 'hook.js');
 await fs.writeFile(hookScript, `let s='';process.stdin.on('data',d=>s+=d).on('end',()=>require('fs').appendFileSync(${JSON.stringify(hookOut)}, JSON.stringify({...JSON.parse(s), env: process.env.PIXEL_CLI})+'\\n'))`);
 await fs.writeFile(path.join(data, 'hooks.json'), JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: `node "${hookScript}"` }] }] } }));
 
-const env = { ...process.env, PIXEL_DESKTOP_DATA: data, NO_COLOR: '1', ...(APP ? { ELECTRON_RUN_AS_NODE: '1' } : {}) };
+const env = { ...process.env, PIXEL_DESKTOP_DATA: data, NO_COLOR: '1', PIXEL_BROWSER_HEADLESS: '1', ...(APP ? { ELECTRON_RUN_AS_NODE: '1' } : {}) };
 function run(args, { input } = {}) {
   return new Promise((resolve) => {
     const p = spawn(RUNNER, [CLI, ...args], { cwd: work, env, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -85,10 +87,19 @@ try {
   assert.equal(r.code, 0, r.stderr);
   assert.equal(await fs.readFile(path.join(work, '결과.txt'), 'utf8'), '완료');
 
+  // 3-1. 브라우저 조작도 승인이 필요하고, 끝나면 브라우저 연결을 끊고 끝난다(창은 남는다)
+  if (findBrowser()) {
+    r = await run(['-p', '웹 페이지 열어 줘']);
+    assert.match(r.stderr, /승인이 필요한 도구를 실행하지 않았습니다: browser_open/);
+    r = await run(['-p', '웹 페이지 열어 줘', '--yes']);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /도구 결과를 봤습니다: 주소: http:\/\/127\.0\.0\.1/);
+  }
+
   // 4. 목록과 이어서 하기(ID 앞부분, -c)
   r = await run(['list', '--json']);
   const list = JSON.parse(r.stdout);
-  assert.equal(list.length, 4);
+  assert.equal(list.length, findBrowser() ? 6 : 4);
   assert.ok(list.every((c) => path.resolve(c.folder) === path.resolve(work)));
   const first = list.find((c) => c.title === '안녕');
   r = await run(['-p', '기록 확인', '-r', first.id.slice(0, 8)]);
@@ -165,6 +176,7 @@ try {
 
   console.log('CLI 점검 통과');
 } finally {
+  await new Browser({ dir: path.join(data, 'browser'), headless: true }).quit().catch(() => {});
   llm.close?.();
   await fs.rm(data, { recursive: true, force: true }).catch(() => {});
   await fs.rm(work, { recursive: true, force: true }).catch(() => {});

@@ -14,6 +14,7 @@ import { modeOf } from './tools.js';
 import { loadInstructions, Memory } from './context.js';
 import { scanSkills, scanAgents, skillBody, slashOf } from './skills.js';
 import { isDpapi, unprotect } from './secret.js';
+import { Browser } from './browser.js';
 
 /** 데스크탑 앱의 사용자 데이터 폴더(Electron 의 appData/PixelDesktop). PIXEL_DESKTOP_DATA 가 있으면 그것을 쓴다 */
 export function dataDir(env = process.env) {
@@ -52,6 +53,8 @@ export class Workspace {
     this.memory = new Memory(path.join(dir, 'memory'));
     this.servers = new Map(); // MCP 설정 ID → McpServer
     this.hookCache = { mtime: -1, config: {}, error: '' };
+    // 인터넷 작업용 브라우저(픽셀 전용 프로필). 처음 쓸 때 띄운다
+    this.browser = new Browser({ dir: path.join(dir, 'browser') });
   }
 
   get settings() {
@@ -135,6 +138,7 @@ export class Workspace {
   }
 
   stopServers(force = true) {
+    this.browser.disconnect();
     return Promise.all([...this.servers.values()].map((s) => s.stop(force)));
   }
 
@@ -295,6 +299,7 @@ export class Workspace {
         hook,
         modes: builtin,
         fetch: this.fetch,
+        browser: this.browser,
         instructions: ins.text,
         memoryText: mem.text,
         memory: this.memoryOn() ? this.memory : null,

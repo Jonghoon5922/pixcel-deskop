@@ -10,6 +10,7 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { parseArgs, styleText } from 'node:util';
 import { Workspace, dataDir } from '../core/workspace.js';
+import { choiceOf } from '../core/tools.js';
 
 const VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
 
@@ -52,6 +53,11 @@ const LABEL = {
   use_skill: (a) => `스킬: ${a.name || ''}${a.file ? ` · ${a.file}` : ''}`,
   save_memory: (a) => `기억하기: ${a.text || ''}`,
   delete_memory: (a) => `기억 지우기: ${a.text || ''}`,
+  browser_open: (a) => `브라우저 열기: ${a.url || ''}`,
+  browser_read: () => '브라우저 다시 읽기',
+  browser_click: (a) => `브라우저 누르기: ${a.element || `${a.ref}번`}`,
+  browser_type: (a) => `브라우저 입력: ${a.element || `${a.ref}번`}${a.submit ? ' (Enter)' : ''}`,
+  browser_back: () => '브라우저 뒤로',
 };
 const toolLabel = (name, args, label) => label || (Object.hasOwn(LABEL, name) ? LABEL[name](args || {}) : name);
 // 명령 실행은 매번 내용이 달라 "항상 허용"을 주지 않는다(데스크탑과 같다)
@@ -98,6 +104,10 @@ function approvalText(a) {
   if (a.tool === 'write_file') return `파일 만들기(있으면 덮어쓰기): ${x.path}\n${String(x.content || '(빈 파일)').split('\n').slice(0, 30).join('\n')}`;
   if (a.tool === 'run_command') return `작업 폴더에서 이 명령을 실행합니다\n${x.command}`;
   if (a.tool === 'web_fetch') return `이 주소에 접속해 내용을 가져옵니다\n${x.url}`;
+  if (a.tool === 'browser_open') return `브라우저 창에서 이 주소를 엽니다\n${x.url}`;
+  if (a.tool === 'browser_click') return `브라우저 창에서 이것을 누릅니다\n${x.element || ''} (${x.ref}번)`;
+  if (a.tool === 'browser_type') return `브라우저 창의 입력 칸에 이 글을 넣습니다${x.submit ? '(넣은 뒤 Enter)' : ''}\n${x.element || ''} (${x.ref}번)\n${x.text}`;
+  if (a.tool === 'browser_back') return '브라우저 창에서 이전 페이지로 돌아갑니다';
   if (a.tool === 'edit_file') {
     const lines = [];
     for (const [mark, text] of [['-', x.old_text], ['+', x.new_text]]) for (const l of String(text ?? '').split('\n')) lines.push(`${mark} ${l}`);
@@ -131,7 +141,7 @@ class Session {
   }
 
   async approve(info, signal) {
-    const key = info.builtin ? `픽셀:${info.tool}` : `${info.server}:${info.tool}`;
+    const key = info.builtin ? `픽셀:${choiceOf(info.tool)}` : `${info.server}:${info.tool}`;
     if (this.allowed.has(key)) return 'once';
     if (this.opts.yes) return 'once';
     if (this.format === 'stream-json') {

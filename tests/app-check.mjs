@@ -14,6 +14,8 @@ import { fakeAnthropic } from './fake-anthropic.js';
 import { makeFixtures } from './fixtures.js';
 import { fileURLToPath } from 'node:url';
 import * as winTasks from '../src/core/winTasks.js';
+import http from 'node:http';
+import { Browser, findBrowser } from '../src/core/browser.js';
 
 const shots = process.argv[2];
 const PORT = 9337;
@@ -42,12 +44,27 @@ const ANSWER = `국내 출장의 숙박비는 **1박 12만 원**까지 지급됩
 
 <img src="http://127.0.0.1:1/leak.png"><script>window.hacked = 1</script>`;
 const llmPort = () => new URL(llm.url).port;
+// 브라우저 조작을 시험할 페이지
+const site = http.createServer((req, res) => {
+  res.setHeader('content-type', 'text/html; charset=utf-8');
+  const u = new URL(req.url, 'http://x');
+  if (u.pathname === '/search') return res.end(`<title>결과</title><h1>검색 결과: ${u.searchParams.get('q')} 3건</h1>`);
+  res.end('<title>사내 포털</title><h1>사내 포털</h1><form action="/search"><label>검색어 <input name=q></label><button>찾기</button></form>');
+});
+await new Promise((r) => site.listen(0, '127.0.0.1', r));
+const siteUrl = `http://127.0.0.1:${site.address().port}/`;
 const llm = await fakeLlm((b) => {
   const last = b.messages.at(-1);
   if (b.tools?.[0].function.name === 'get_office_code') return { calls: [['get_office_code', { office: '서울' }]] };
   if (last.content?.includes('"확인"')) return { text: '확인' };
   const asked = b.messages.findLast((m) => m.role === 'user').content;
   if (asked.includes('예약 기록')) return last.role === 'tool' ? { text: `예약 끝: ${last.content.slice(0, 40)}` } : { calls: [['run_command', { command: 'echo yeyak-ok' }]] };
+  if (asked.includes('포털에서')) {
+    if (last.role !== 'tool') return { calls: [['browser_open', { url: siteUrl }]] };
+    const ref = last.content.match(/\[(\d+)\] 입력 칸 "검색어"/);
+    if (ref) return { calls: [['browser_type', { ref: Number(ref[1]), text: '출장비', element: '검색어 칸', submit: true }]] };
+    return { text: `포털 검색: ${last.content.match(/검색 결과: [^\n]+/)?.[0] || '못 찾음'}` };
+  }
   if (asked.includes('옮겨')) {
     const done = b.messages.filter((m) => m.role === 'tool').length;
     if (done < 2) return { calls: [['fake__move_file', { from: `보고서${done + 1}.docx`, to: '보관/' }]] };
@@ -89,7 +106,7 @@ const llm = await fakeLlm((b) => {
 
 // PIXEL_APP_EXE 에 포장된 exe(dist/win-unpacked/PixelDesktop.exe)를 주면 그 앱을 점검한다
 const exe = process.env.PIXEL_APP_EXE;
-const app = spawn(exe || electron, [...(exe ? [] : ['.']), `--remote-debugging-port=${PORT}`], { env: { ...process.env, PIXEL_DESKTOP_DATA: data, PIXEL_NO_UPDATE: '1', PIXEL_NO_NOTIFY: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+const app = spawn(exe || electron, [...(exe ? [] : ['.']), `--remote-debugging-port=${PORT}`], { env: { ...process.env, PIXEL_DESKTOP_DATA: data, PIXEL_NO_UPDATE: '1', PIXEL_NO_NOTIFY: '1', PIXEL_BROWSER_HEADLESS: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
 let output = '';
 app.stdout.on('data', (d) => { output += d; });
 app.stderr.on('data', (d) => { output += d; });
@@ -340,7 +357,7 @@ try {
   assert.match(await js(`document.getElementById('log').innerText`), /목록: qwen-test/);
 
   await click('#tools');
-  await until(`document.getElementById('mcp-dlg').open && document.querySelectorAll('#builtin-list select').length === 6`, '내장 도구 설정');
+  await until(`document.getElementById('mcp-dlg').open && document.querySelectorAll('#builtin-list select').length === 7`, '내장 도구 설정');
   await js(`{ const s = document.querySelector('#builtin-list select'); s.value = 'auto'; s.dispatchEvent(new Event('change')); }`);
   await sleep(300);
   assert.match(await fs.readFile(path.join(data, 'settings.json'), 'utf8'), /"write_file": "auto"/);
@@ -509,6 +526,24 @@ try {
     await click('#sched-close');
   }
 
+  // 인터넷 작업: 브라우저 창(시험에서는 창 없이)을 열고, 승인을 거쳐 입력하고 검색 결과를 읽는다
+  if (findBrowser()) {
+    await click('#new-chat');
+    await type('input', '사내 포털에서 출장비를 검색해 줘');
+    await click('#submit');
+    await until(`document.querySelector('.approve')?.textContent.includes('브라우저 창에서 이 주소를 엽니다')`, '브라우저 열기 승인');
+    assert.match(await js(`document.querySelector('.approve pre').textContent`), /127\.0\.0\.1/);
+    await click('.approve .btn.primary');
+    await until(`document.querySelector('.approve')?.textContent.includes('검색어 칸')`, '브라우저 입력 승인', 30_000);
+    assert.match(await js(`document.querySelector('.approve').textContent`), /입력 칸에 이 글을 넣습니다\(넣은 뒤 Enter\)[\s\S]*출장비/);
+    await shot('11-브라우저승인');
+    await click('.approve .btn:not(.primary)'); // 항상 허용
+    await until(`document.getElementById('status').textContent === '다 했습니다'`, '브라우저 답변 끝', 30_000);
+    assert.match(await js(`document.getElementById('log').innerText`), /포털 검색: 검색 결과: 출장비 3건/);
+    assert.match(await fs.readFile(path.join(data, 'settings.json'), 'utf8'), /"browser":\s*"auto"/, '항상 허용은 브라우저 조작 전체에 적용한다');
+    assert.ok(await js(`[...document.querySelectorAll('#log .tool .what')].some((x) => x.textContent === '브라우저 입력: 검색어 칸 (Enter)')`));
+  }
+
   // Claude API(Anthropic 형식) 연결: 종류를 고르고, 시험하고, 생각과 도구 호출을 거쳐 답한다
   const claude = await fakeAnthropic((b) => {
     if (b.tools?.[0]?.name === 'get_office_code') return { calls: [['get_office_code', { office: '서울' }]] };
@@ -566,6 +601,8 @@ try {
 } finally {
   ws?.close();
   await winTasks.removeFolder('PixelDesktopTest').catch(() => {});
+  if (findBrowser()) await new Browser({ dir: path.join(data, 'browser'), headless: true }).quit().catch(() => {});
+  site.close();
   const gone = new Promise((r) => app.once('exit', r));
   app.kill();
   await Promise.race([gone, sleep(3000)]);

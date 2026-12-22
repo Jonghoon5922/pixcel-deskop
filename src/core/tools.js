@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { extract, DocumentError, OFFICE } from './documents.js';
 import { killTree } from './proc.js';
+import { BrowserError } from './browser.js';
 
 export class ToolError extends Error {}
 
@@ -550,6 +551,68 @@ const TOOLS = {
       return out;
     },
   },
+
+  browser_open: {
+    web: true,
+    browser: true,
+    def: def('browser_open', '픽셀 전용 브라우저 창에서 웹 페이지를 연다. 로그인, 검색, 버튼 누르기처럼 페이지를 조작해야 하거나 스크립트로 그리는 페이지를 볼 때 쓴다. 글만 읽으면 되는 페이지는 web_fetch 가 빠르다. 결과로 페이지 글과, 누르거나 입력할 수 있는 요소의 번호 목록을 준다.', {
+      url: str('열 주소. https:// 로 시작하는 전체 주소'),
+    }, ['url']),
+    async run({ url }, { browser, signal }) {
+      const r = await need(browser).open(url, signal);
+      return { text: r.text, summary: r.title || r.url };
+    },
+  },
+
+  browser_read: {
+    web: true,
+    browser: true,
+    def: def('browser_read', '브라우저 창에 지금 열린 페이지의 글과 요소 번호를 다시 읽는다. 긴 글은 offset 으로 이어서 읽는다.', {
+      offset: { type: 'integer', description: '읽기 시작할 글자 위치. 처음에는 생략한다' },
+    }),
+    async run({ offset = 0 }, { browser, signal }) {
+      const r = await need(browser).read(offset, signal);
+      return { text: r.text, summary: r.title || r.url };
+    },
+  },
+
+  browser_click: {
+    web: true,
+    browser: true,
+    def: def('browser_click', '브라우저 창에서 번호(ref)의 링크·단추·체크 상자 등을 누른다. 번호는 최근 browser_open·browser_read 결과의 것을 쓴다.', {
+      ref: { type: 'integer', description: '누를 요소의 번호' },
+      element: str('누를 것이 무엇인지 사람이 알아볼 설명(예: "검색 단추"). 승인 창에 보인다'),
+    }, ['ref', 'element']),
+    async run({ ref }, { browser, signal }) {
+      const r = await need(browser).click(ref, signal);
+      return { text: r.text, summary: r.title || r.url };
+    },
+  },
+
+  browser_type: {
+    web: true,
+    browser: true,
+    def: def('browser_type', '브라우저 창에서 번호(ref)의 입력 칸에 글을 넣는다(있던 글은 지운다). 목록(select)이면 그 글과 맞는 항목을 고른다. submit 이 true 면 넣은 뒤 Enter 를 누른다.', {
+      ref: { type: 'integer', description: '입력 칸의 번호' },
+      text: str('넣을 글'),
+      element: str('무엇을 넣는 칸인지 사람이 알아볼 설명(예: "검색어 칸"). 승인 창에 보인다'),
+      submit: { type: 'boolean', description: '넣은 뒤 Enter 를 누를지. 기본 false' },
+    }, ['ref', 'text', 'element']),
+    async run({ ref, text, submit = false }, { browser, signal }) {
+      const r = await need(browser).type(ref, text, { submit }, signal);
+      return { text: r.text, summary: r.title || r.url };
+    },
+  },
+
+  browser_back: {
+    web: true,
+    browser: true,
+    def: def('browser_back', '브라우저 창에서 이전 페이지로 돌아간다.', {}),
+    async run(_args, { browser, signal }) {
+      const r = await need(browser).back(signal);
+      return { text: r.text, summary: r.title || r.url };
+    },
+  },
 };
 
 /** 사용자가 사용 방식을 고를 수 있는 도구와 기본값. 읽기 도구는 늘 바로 실행한다 */
@@ -558,20 +621,24 @@ export const CHOICES = {
   edit_file: { title: '파일 고치기', mode: 'ask' },
   run_command: { title: '명령 실행', mode: 'ask' },
   web_fetch: { title: '웹 페이지 가져오기', mode: 'ask' },
+  browser: { title: '브라우저 조작(열기·누르기·입력)', mode: 'ask' },
   memory: { title: '기억 남기기·지우기', mode: 'auto' },
   run_agent: { title: '하위 에이전트에게 맡기기', mode: 'auto' },
 };
 // 기억 도구 두 개는 한 설정(memory)을 따른다
-const choiceOf = (name) => (name === 'save_memory' || name === 'delete_memory' ? 'memory' : name);
+// 브라우저 도구는 한 설정(browser)을 따르고, 지금 페이지를 다시 읽는 browser_read 는 늘 바로 실행한다
+const BROWSER_ACTS = new Set(['browser_open', 'browser_click', 'browser_type', 'browser_back']);
+export const choiceOf = (name) => (name === 'save_memory' || name === 'delete_memory' ? 'memory' : BROWSER_ACTS.has(name) ? 'browser' : name);
 export const modeOf = (name, modes = {}) => {
   const c = choiceOf(name);
   return Object.hasOwn(CHOICES, c) ? modes[c] || CHOICES[c].mode : 'auto';
 };
 
 /** 지금 모델에 줄 내장 도구. 폴더가 없으면 웹 도구만 남는다 */
-export function builtinDefs({ root, modes = {}, skills = false, agents = false } = {}) {
+export function builtinDefs({ root, modes = {}, skills = false, agents = false, browser = false } = {}) {
+  const browserOff = !browser || modes.browser === 'off';
   return Object.values(TOOLS)
-    .filter((t) => (t.skill ? skills : t.agent ? agents : root || t.web || t.memory) && modeOf(t.def.function.name, modes) !== 'off')
+    .filter((t) => (t.browser ? !browserOff : t.skill ? skills : t.agent ? agents : root || t.web || t.memory) && modeOf(t.def.function.name, modes) !== 'off')
     .map((t) => t.def);
 }
 
@@ -652,11 +719,17 @@ export function parseCall(name, json) {
   return out;
 }
 
+function need(browser) {
+  if (!browser) throw new ToolError('브라우저를 쓸 수 없습니다.');
+  return browser;
+}
+
 export async function runTool(name, args, ctx) {
   try {
     return await TOOLS[name].run(args, ctx);
   } catch (e) {
     if (e instanceof ToolError || e instanceof DocumentError || e.name === 'AbortError') throw e;
+    if (e instanceof BrowserError) throw new ToolError(e.message);
     throw new ToolError(`${TOOLS[name].web ? '페이지를' : TOOLS[name].memory ? '기억을' : TOOLS[name].skill ? '스킬을' : '파일을'} 처리하지 못했습니다 (${e.code || e.message}).`);
   }
 }

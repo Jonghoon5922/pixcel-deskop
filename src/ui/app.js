@@ -122,9 +122,14 @@ const LABEL = {
   use_skill: (a) => `스킬: ${a.name || ''}${a.file ? ` · ${a.file}` : ''}`,
   save_memory: (a) => `기억하기: ${a.text || ''}`,
   delete_memory: (a) => `기억 지우기: ${a.text || ''}`,
+  browser_open: (a) => `브라우저 열기: ${a.url || ''}`,
+  browser_read: () => '브라우저 다시 읽기',
+  browser_click: (a) => `브라우저 누르기: ${a.element || `${a.ref}번`}`,
+  browser_type: (a) => `브라우저 입력: ${a.element || `${a.ref}번`}${a.submit ? ' (Enter)' : ''}`,
+  browser_back: () => '브라우저 뒤로',
 };
 // 무언가를 바꾸거나 밖으로 나가는 내장 도구. 입력값을 펼쳐 볼 수 있게 하고, 캐릭터는 망치질을 한다
-const ACTION = new Set(['write_file', 'edit_file', 'run_command', 'web_fetch', 'run_agent']);
+const ACTION = new Set(['write_file', 'edit_file', 'run_command', 'web_fetch', 'run_agent', 'browser_open', 'browser_click', 'browser_type', 'browser_back']);
 const toolLabel = (name, args, label) => label || (Object.hasOwn(LABEL, name) ? LABEL[name](args || {}) : `알 수 없는 도구: ${name}`);
 
 function addTool(id, name, args, label) {
@@ -161,6 +166,10 @@ function approvalBody(a) {
   if (a.tool === 'write_file') return [`파일 만들기(있으면 덮어쓰기): ${x.path}`, el('pre', '', x.content || '(빈 파일)')];
   if (a.tool === 'run_command') return ['열린 폴더에서 이 명령을 실행합니다', el('pre', 'cmd', x.command)];
   if (a.tool === 'web_fetch') return ['이 주소에 접속해 내용을 가져옵니다', el('pre', '', x.url)];
+  if (a.tool === 'browser_open') return ['브라우저 창에서 이 주소를 엽니다', el('pre', '', x.url)];
+  if (a.tool === 'browser_click') return ['브라우저 창에서 이것을 누릅니다', el('pre', '', `${x.element || ''} (${x.ref}번)`)];
+  if (a.tool === 'browser_type') return [`브라우저 창의 입력 칸에 이 글을 넣습니다${x.submit ? '(넣은 뒤 Enter)' : ''}`, el('pre', '', `${x.element || ''} (${x.ref}번)\n${x.text}`)];
+  if (a.tool === 'browser_back') return ['브라우저 창에서 이전 페이지로 돌아갑니다', el('pre', '', '뒤로')];
   if (a.tool === 'edit_file') {
     const pre = el('pre', 'diff');
     for (const [cls, mark, text] of [['del', '-', x.old_text], ['add', '+', x.new_text]]) {
@@ -1017,7 +1026,7 @@ function renderBuiltin(list) {
   for (const t of list) {
     const row = el('div', 'tool');
     const info = el('div');
-    info.append(el('b', '', t.title), el('span', '', t.name));
+    info.append(el('b', '', t.title), el('span', t.note ? 'bad' : '', t.note || t.name));
     const sel = el('select');
     sel.setAttribute('aria-label', `${t.title} 사용 방식`);
     for (const [v, text] of [['ask', '매번 확인'], ['auto', '자동 허용'], ['off', '사용 안 함']]) sel.append(Object.assign(el('option', '', text), { value: v }));
