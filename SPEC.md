@@ -170,6 +170,7 @@ vLLM, Ollama, SGLang, llama.cpp, LM Studio와 OpenAI 호환 업체 API를 지원
 > 2026-12-21: 남은 일을 마쳤다. safeStorage 비동기 전환, 첫 실행 안내(세 단계와 서버 종류 단추), pptx·hwpx·hwp 읽기, 원격 MCP(HTTP·SSE), 하위 에이전트의 `model` 지정, Anthropic 어댑터(공식 SDK, 생각 블록 재전송, 자동 캐싱, 거절 처리)를 만들었다. Anthropic 어댑터는 가짜 서버로만 확인했다.
 
 > 2026-12-22: PixelCrew에서 지시를 보내는 방법으로, 실행 중인 앱에 로컬 서버를 여는 대신 CLI(`pixel`)를 만들기로 했다. PixelCrew는 Claude Code처럼 `pixel`을 터미널에 띄운다. 먼저 API 키를 DPAPI 공용 형식으로 바꿨고(데스크탑과 CLI가 같이 푼다), 대화 실행부를 `workspace.js`로 옮겨 CLI(대화형, `-p`, `-c`·`-r`, stream-json)를 만들었다. 실제 vLLM으로 `-p`와 `-c`를 확인했다. PixelCrew는 `pixel.json`에 적힌 CLI 스크립트를 `node`로 앱 안 터미널에 띄우고, SessionStart를 전달 스크립트로 받아 세션과 터미널을 잇는다(HTTP 훅에는 `allowedEnvVars`도 더했다). 다음은 예약 실행, 인터넷 작업이다.
+> 2026-12-22: 예약 실행을 만들었다. 실행은 Windows 작업 스케줄러에 맡기고(`--run-schedule=<ID>`, 켜진 앱이 있으면 단일 실행 잠금으로 넘긴다), 결과는 `[예약]` 대화와 알림으로 남긴다. 승인이 필요한 도구는 예약에서 허용한 경우에만 실행한다. 앱이 켜져 있을 때와 꺼져 있을 때 모두 실제 작업 스케줄러로 확인했다(`tests/app-check.mjs`, `tests/schedule-check.mjs`). 다음은 인터넷 작업이다.
 
 | 단계 | 만드는 것 | 완료 기준 |
 |---|---|---|

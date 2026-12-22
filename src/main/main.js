@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, net, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, Notification, safeStorage, shell } from 'electron';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -12,14 +12,25 @@ import { CHOICES, modeOf } from '../core/tools.js';
 import { loadInstructions, MemoryError, INSTRUCTION_FILES } from '../core/context.js';
 import { Workspace } from '../core/workspace.js';
 import { shimText, userPath } from '../core/userpath.js';
+import { describe as describeSchedule, nextRun, normalizeSchedule, ScheduleError, taskXml } from '../core/schedule.js';
+import * as winTasks from '../core/winTasks.js';
 import { installUpdate, startUpdates, updateStatus } from './updater.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PAGE = path.join(HERE, '../ui/index.html');
 const PAGE_URL = pathToFileURL(PAGE).href;
 
+// 명령줄 값: --run-schedule <ID>(작업 스케줄러가 예약을 실행할 때), --pixel-data=<폴더>(시험용 데이터 폴더)
+const argOf = (argv, name) => {
+  const i = argv.indexOf(name);
+  if (i >= 0) return argv[i + 1] || '';
+  return argv.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1) || null;
+};
+const DATA_ARG = argOf(process.argv, '--pixel-data');
+const CUSTOM_DATA = process.env.PIXEL_DESKTOP_DATA || DATA_ARG || null;
 // 시험할 때는 실제 설정과 섞이지 않게 다른 폴더를 쓴다
-app.setPath('userData', process.env.PIXEL_DESKTOP_DATA || path.join(app.getPath('appData'), 'PixelDesktop'));
+app.setPath('userData', CUSTOM_DATA || path.join(app.getPath('appData'), 'PixelDesktop'));
+const RUN_SCHEDULE = argOf(process.argv, '--run-schedule');
 app.setAppUserModelId('local.pixel-desktop');
 
 let win = null;
@@ -255,10 +266,11 @@ function state() {
     hasInstructions: Boolean(userInstructions().trim()),
     memoryCount: memoryOn() ? (fs.existsSync(memory.file('user')) ? fs.readFileSync(memory.file('user'), 'utf8').split('\n').filter((l) => l.startsWith('- ')).length : 0) : -1,
     mcpCount: mcpConfigs().length,
+    scheduleCount: (store.settings.schedules || []).filter((x) => x.enabled).length,
   };
 }
 
-async function runChat(chat, profile, isNew) {
+async function runChat(chat, profile, isNew, { approve } = {}) {
   const ctl = new AbortController();
   running.set(chat.id, ctl);
   const alive = () => chats.get(chat.id) === chat; // 실행 중에 지운 대화를 되살리지 않는다
@@ -269,12 +281,140 @@ async function runChat(chat, profile, isNew) {
   };
   const firstInSession = !sessions.has(chat.id);
   sessions.add(chat.id);
-  const end = await ws.runTurn(chat, { profile, isNew, firstInSession, signal: ctl.signal, on: emit, approve: (info, signal) => askApproval(chat, info, signal), alive });
+  const end = await ws.runTurn(chat, { profile, isNew, firstInSession, signal: ctl.signal, on: emit, approve: approve || ((info, signal) => askApproval(chat, info, signal)), alive });
   running.delete(chat.id);
-  if (!alive()) return;
+  if (!alive()) return end;
   chat.lastError = end.status === 'error' ? end.error : undefined;
   store.save(chat);
   emit(end);
+  return end;
+}
+
+// ---------- 예약 실행 ----------
+// 작업 스케줄러가 "PixelDesktop.exe --run-schedule <ID>"를 실행한다. 앱이 켜져 있으면 단일 실행 잠금으로 켜진 앱이 받아 실행하고,
+// 꺼져 있으면 창 없이 실행한 뒤 끝낸다. 설정을 쓰는 프로그램은 늘 하나다.
+// 사람이 없을 때 도는 일이라 승인이 필요한 도구는 예약에서 "승인 없이 실행"을 켠 경우에만 실행한다.
+
+const schedules = () => (store.settings.schedules ||= []);
+const TASK_FOLDER = CUSTOM_DATA ? 'PixelDesktopTest' : 'PixelDesktop';
+const scheduleRuns = new Set(); // 지금 실행 중인 예약 ID
+const q = (x) => `"${String(x).replace(/"/g, '')}"`;
+
+/** 작업 스케줄러가 실행할 프로그램과 인자 */
+function taskCommand(id) {
+  const args = [...(app.isPackaged ? [] : [q(app.getAppPath())]), `--run-schedule=${id}`, ...(CUSTOM_DATA ? [q(`--pixel-data=${app.getPath('userData')}`)] : [])];
+  return { command: process.execPath, args: args.join(' ') };
+}
+
+async function registerSchedule(sc) {
+  if (!winTasks.supported()) return;
+  await winTasks.registerTask(TASK_FOLDER, sc.id, taskXml(sc, taskCommand(sc.id)));
+}
+
+/** 켤 때마다 모든 예약을 다시 등록한다(업데이트로 실행 파일 위치가 바뀌어도 맞게). 설정에 없는 작업은 지운다 */
+async function syncSchedules() {
+  if (!winTasks.supported()) return;
+  for (const sc of schedules()) await registerSchedule(sc).catch(() => {});
+  const known = new Set(schedules().map((x) => x.id));
+  for (const id of await winTasks.listTasks(TASK_FOLDER)) if (!known.has(id)) await winTasks.removeTask(TASK_FOLDER, id).catch(() => {});
+}
+
+function scheduleState() {
+  const now = new Date();
+  return {
+    supported: winTasks.supported(),
+    list: schedules().map((sc) => ({ ...sc, when: describeSchedule(sc), next: nextRun(sc, now)?.getTime() || null, running: scheduleRuns.has(sc.id) })),
+    profiles: store.settings.profiles.map((p) => ({ id: p.id, name: p.name, model: p.model })),
+  };
+}
+
+const sendState = () => send('state', state());
+
+/** 예약 하나를 실행한다. 결과는 대화로 남기고 예약의 last 에 적는다 */
+async function runSchedule(id) {
+  const sc = schedules().find((x) => x.id === id);
+  if (!sc || scheduleRuns.has(id)) return null;
+  scheduleRuns.add(id);
+  send('schedules', scheduleState());
+  const record = (last) => {
+    sc.last = { at: Date.now(), ...last };
+    if (sc.repeat === 'once' && last.status !== 'locked') sc.enabled = false;
+    store.saveSettings();
+    if (sc.repeat === 'once') registerSchedule(sc).catch(() => {});
+  };
+  try {
+    const profile = (sc.profile && store.settings.profiles.find((p) => p.id === sc.profile)) || activeProfile();
+    if (!profile) {
+      record({ status: 'error', error: 'LLM 연결이 없습니다.' });
+      return null;
+    }
+    await ws.serversSettled();
+    const same = sc.chat === 'same' && sc.chatId && store.load(sc.chatId) ? sc.chatId : null;
+    const chat = same ? getChat(same) : { id: randomUUID(), title: `[예약] ${sc.name}`, created: Date.now(), messages: [] };
+    let release;
+    try {
+      release = store.lock(chat.id, 'pixel-desktop');
+    } catch (e) {
+      record({ status: 'locked', error: e.message, chatId: chat.id });
+      return null;
+    }
+    try {
+      if (running.has(chat.id)) throw new Error('이 대화는 이미 답하는 중입니다.');
+      chats.set(chat.id, chat);
+      chat.folder = sc.folder && fs.existsSync(sc.folder) ? sc.folder : null;
+      chat.scheduled = { id: sc.id, name: sc.name };
+      chat.messages.push({ role: 'user', content: sc.prompt, _ts: Date.now(), _scheduled: true });
+      chat.lastError = undefined;
+      store.save(chat);
+      if (sc.chat === 'same') sc.chatId = chat.id;
+      sendState();
+      const skipped = [];
+      const end = await runChat(chat, profile, !same, {
+        approve: async (info) => {
+          if (sc.auto) return 'once';
+          skipped.push(info.label);
+          return 'deny';
+        },
+      });
+      const status = end?.status || 'error';
+      record({ status, error: end?.error, chatId: chat.id, skipped });
+      const answer = [...chat.messages].reverse().find((m) => m.role === 'assistant' && m.content)?.content || '';
+      if (Notification.isSupported() && !process.env.PIXEL_NO_NOTIFY) {
+        const n = new Notification({
+          title: `예약 실행${status === 'done' ? '' : ' (문제 있음)'}: ${sc.name}`,
+          body: (status === 'error' ? end.error : answer || '답이 없습니다.').replace(/\s+/g, ' ').slice(0, 180) + (skipped.length ? ` · 승인이 필요해 건너뛴 도구 ${skipped.length}개` : ''),
+        });
+        n.on('click', () => {
+          showWindow();
+          openChatWhenReady(chat.id);
+        });
+        n.show();
+      }
+      return end;
+    } finally {
+      release();
+    }
+  } finally {
+    scheduleRuns.delete(id);
+    send('schedules', scheduleState());
+    sendState();
+  }
+}
+
+function showWindow() {
+  if (!win) createWindow();
+  else {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  }
+}
+
+/** 창이 막 만들어졌으면 화면이 준비된 뒤에 대화를 연다 */
+function openChatWhenReady(id) {
+  if (!win) return;
+  if (win.webContents.isLoading()) win.webContents.once('did-finish-load', () => send('open', id));
+  else send('open', id);
 }
 
 // ---------- 터미널 명령(pixel) ----------
@@ -419,6 +559,39 @@ function registerIpc() {
   });
 
   handle('stop', (id) => running.get(id)?.abort());
+
+  handle('schedule-state', () => scheduleState());
+  handle('schedule-save', async (draft) => {
+    const old = schedules().find((x) => x.id === draft?.id) || null;
+    let sc;
+    try {
+      sc = normalizeSchedule(draft || {}, { old, newId: () => randomUUID().slice(0, 8) });
+    } catch (e) {
+      throw new Error(e instanceof ScheduleError ? e.message : '예약을 저장하지 못했습니다.');
+    }
+    if (sc.profile && !store.settings.profiles.some((p) => p.id === sc.profile)) sc.profile = null;
+    await registerSchedule(sc).catch((e) => {
+      throw new Error(`작업 스케줄러에 등록하지 못했습니다: ${e.message}`);
+    });
+    store.settings.schedules = [...schedules().filter((x) => x.id !== sc.id), sc];
+    store.saveSettings();
+    return scheduleState();
+  });
+  handle('schedule-delete', async (id) => {
+    if (winTasks.supported()) await winTasks.removeTask(TASK_FOLDER, String(id)).catch(() => {});
+    store.settings.schedules = schedules().filter((x) => x.id !== id);
+    store.saveSettings();
+    return scheduleState();
+  });
+  handle('schedule-run', (id) => {
+    if (!schedules().some((x) => x.id === id)) throw new Error('예약을 찾을 수 없습니다.');
+    runSchedule(id).catch(() => {});
+    return scheduleState();
+  });
+  handle('schedule-folder', async () => {
+    const r = await dialog.showOpenDialog(win, { title: '예약이 쓸 폴더', properties: ['openDirectory'], defaultPath: store.settings.lastFolder || undefined });
+    return r.canceled ? null : r.filePaths[0];
+  });
 
   handle('cli-state', () => cliState());
   handle('cli-path', async (on) => {
@@ -614,9 +787,11 @@ function createWindow() {
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => {
-    if (win?.isMinimized()) win.restore();
-    win?.focus();
+  app.on('second-instance', (_e, argv) => {
+    // 작업 스케줄러가 예약을 실행하려고 띄운 것이면 이 앱이 대신 실행한다
+    const id = argOf(argv, '--run-schedule');
+    if (id) runSchedule(id).catch(() => {});
+    else showWindow();
   });
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
@@ -636,11 +811,25 @@ else {
     memory = ws.memory;
     servers = ws.servers;
     registerIpc();
-    createWindow();
-    writeShim();
-    migrateSecrets().finally(() => {
+    const ready = migrateSecrets().finally(() => {
       for (const c of mcpConfigs()) if (c.enabled) startServer(c);
     });
+    if (RUN_SCHEDULE) {
+      // 창 없이 예약 하나를 실행하고 끝낸다. 그 사이에 사용자가 앱을 켜면 창을 띄우고 그대로 둔다
+      // 끝나면 알림을 누를 수 있게 잠시(1분) 기다렸다가 끝낸다
+      const linger = process.env.PIXEL_SCHEDULE_LINGER_MS ? Number(process.env.PIXEL_SCHEDULE_LINGER_MS) : 60_000;
+      ready
+        .then(() => runSchedule(RUN_SCHEDULE))
+        .catch(() => {})
+        .then(() => new Promise((r) => setTimeout(r, Notification.isSupported() && !process.env.PIXEL_NO_NOTIFY ? linger : 0)))
+        .then(() => {
+          if (!win) shutdown().finally(() => app.quit());
+        });
+      return;
+    }
+    createWindow();
+    writeShim();
+    syncSchedules().catch(() => {});
     startUpdates({ app, send });
   });
   app.on('window-all-closed', () => shutdown().finally(() => app.quit()));

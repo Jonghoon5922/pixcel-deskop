@@ -229,3 +229,15 @@ input { width: 100%; padding: 8px 10px; background: var(--desk); border: 1px sol
 label.check { display: flex; align-items: center; gap: 6px; font-size: 13px; margin: 0; flex: 1; min-width: 0; }
 label.check input { width: auto; flex: none; margin: 0; }
 label.check code { font-size: 12px; }
+
+#sched-dlg textarea { display: block; width: 100%; resize: vertical; padding: 8px 10px; background: var(--desk); border: 1px solid var(--line); border-radius: 2px; font: 14px/1.6 var(--body); }
+#sched-dlg select { width: 100%; padding: 8px 10px; background: var(--desk); font-size: 14px; }
+#sched-dlg .row { align-items: flex-end; }
+#sched-dlg .row > div { flex: 1; min-width: 0; }
+#sched-dlg .days { display: flex; gap: 12px; margin-top: 10px; }
+#sched-dlg .days label.check { flex: none; }
+#sched-dlg > form > label.check { margin-top: 14px; }
+#sched-dlg .actions.tight { margin-top: 0; }
+#sched-dlg code.grow { padding: 8px 10px; background: var(--desk); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#sched-list .tool button { flex: none; }
+#sched-dlg .row select, #sched-dlg .row input { height: 40px; box-sizing: border-box; }

@@ -13,6 +13,7 @@ import { fakeHttpMcp } from './fake-mcp-http.js';
 import { fakeAnthropic } from './fake-anthropic.js';
 import { makeFixtures } from './fixtures.js';
 import { fileURLToPath } from 'node:url';
+import * as winTasks from '../src/core/winTasks.js';
 
 const shots = process.argv[2];
 const PORT = 9337;
@@ -46,6 +47,7 @@ const llm = await fakeLlm((b) => {
   if (b.tools?.[0].function.name === 'get_office_code') return { calls: [['get_office_code', { office: '서울' }]] };
   if (last.content?.includes('"확인"')) return { text: '확인' };
   const asked = b.messages.findLast((m) => m.role === 'user').content;
+  if (asked.includes('예약 기록')) return last.role === 'tool' ? { text: `예약 끝: ${last.content.slice(0, 40)}` } : { calls: [['run_command', { command: 'echo yeyak-ok' }]] };
   if (asked.includes('옮겨')) {
     const done = b.messages.filter((m) => m.role === 'tool').length;
     if (done < 2) return { calls: [['fake__move_file', { from: `보고서${done + 1}.docx`, to: '보관/' }]] };
@@ -87,7 +89,7 @@ const llm = await fakeLlm((b) => {
 
 // PIXEL_APP_EXE 에 포장된 exe(dist/win-unpacked/PixelDesktop.exe)를 주면 그 앱을 점검한다
 const exe = process.env.PIXEL_APP_EXE;
-const app = spawn(exe || electron, [...(exe ? [] : ['.']), `--remote-debugging-port=${PORT}`], { env: { ...process.env, PIXEL_DESKTOP_DATA: data, PIXEL_NO_UPDATE: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+const app = spawn(exe || electron, [...(exe ? [] : ['.']), `--remote-debugging-port=${PORT}`], { env: { ...process.env, PIXEL_DESKTOP_DATA: data, PIXEL_NO_UPDATE: '1', PIXEL_NO_NOTIFY: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
 let output = '';
 app.stdout.on('data', (d) => { output += d; });
 app.stderr.on('data', (d) => { output += d; });
@@ -450,6 +452,63 @@ try {
   assert.equal(await js(`document.querySelectorAll('#log .fail').length`), 0, 'PDF·xlsx 읽기 실패');
   assert.match(await js(`document.getElementById('log').innerText`), /Lodging limit is 120 USD/);
 
+  // 예약 실행: 창에서 만들고, 작업 스케줄러에 등록하고, 지금 실행과 작업 스케줄러 실행(두 번째 실행 → 켜진 앱이 받음)을 해 본다
+  if (winTasks.supported()) {
+    const settings = async () => JSON.parse(await fs.readFile(path.join(data, 'settings.json'), 'utf8'));
+    await click('#sched');
+    await until(`document.getElementById('sched-dlg').open`, '예약 창');
+    assert.match(await js(`document.getElementById('sched-list').textContent`), /아직 예약이 없습니다/);
+    await type('s-name', '메모 남기기');
+    await type('s-prompt', '예약 기록을 남겨 줘');
+    await type('s-repeat', 'weekly');
+    assert.equal(await js(`document.getElementById('s-days').hidden`), false, '매주를 고르면 요일 칸을 보인다');
+    await js(`document.querySelector('#s-days input[value="3"]').click()`);
+    await type('s-time', '06:30');
+    await click('#sched-save');
+    await until(`document.getElementById('sched-result').textContent.startsWith('저장했습니다')`, '예약 저장');
+    assert.match(await js(`document.getElementById('sched-list').textContent`), /메모 남기기매주 월·수 06:30 · 다음 /);
+    let [sc] = (await settings()).schedules;
+    assert.equal(sc.folder, work, '예약 폴더는 지금 연 폴더로 채운다');
+    assert.equal(sc.auto, false);
+    assert.ok((await winTasks.listTasks('PixelDesktopTest')).includes(sc.id), '작업 스케줄러에 등록');
+    await shot('10-예약');
+
+    await js(`[...document.querySelectorAll('#sched-list button')].find((b) => b.textContent === '지금 실행').click()`);
+    await until(`document.getElementById('sched-list').textContent.includes('마침')`, '지금 실행');
+    assert.match(await js(`document.getElementById('sched-list').textContent`), /건너뛴 도구 1개/, '승인 없이 실행을 끄면 승인이 필요한 도구를 건너뛴다');
+    assert.match(await js(`document.getElementById('sched').textContent`), /켜진 예약 1개/);
+    [sc] = (await settings()).schedules;
+    assert.equal(sc.last.status, 'done');
+    assert.deepEqual(sc.last.skipped, ['run_command']);
+    const firstChat = sc.last.chatId;
+    await js(`[...document.querySelectorAll('#sched-list button')].find((b) => b.textContent === '결과 보기').click()`);
+    await until(`!document.getElementById('sched-dlg').open && document.querySelectorAll('.user').length === 1`, '결과 보기');
+    assert.match(await js(`document.getElementById('log').innerText`), /예약 기록을 남겨 줘[\s\S]*예약 끝/);
+    assert.match(await js(`document.getElementById('chats').textContent`), /\[예약\] 메모 남기기/);
+
+    // 고쳐서 승인 없이 실행을 켜고, 작업 스케줄러로 실행한다. 두 번째 실행은 켜진 앱이 받아 처리한다
+    await click('#sched');
+    await until(`document.getElementById('sched-dlg').open`, '예약 창 다시');
+    await js(`[...document.querySelectorAll('#sched-list button')].find((b) => b.textContent === '고치기').click()`);
+    assert.equal(await js(`document.getElementById('s-prompt').value`), '예약 기록을 남겨 줘');
+    await js(`document.getElementById('s-auto').click()`);
+    await click('#sched-save');
+    await until(`document.getElementById('sched-result').textContent.startsWith('저장했습니다')`, '예약 고치기');
+    await winTasks.runTask('PixelDesktopTest', sc.id);
+    for (let i = 0; i < 150 && (await settings()).schedules[0].last.chatId === firstChat; i++) await sleep(200);
+    [sc] = (await settings()).schedules;
+    assert.notEqual(sc.last.chatId, firstChat, '작업 스케줄러 실행으로 새 대화');
+    assert.equal(sc.last.status, 'done');
+    assert.deepEqual(sc.last.skipped, []);
+    assert.match(await fs.readFile(path.join(data, 'conversations', `${sc.last.chatId}.json`), 'utf8'), /예약 끝: [^"]*yeyak-ok/, '승인 없이 실행을 켜면 명령을 실행한다');
+    await until(`document.getElementById('sched-list').textContent.includes('건너뛴') === false && document.getElementById('sched-list').textContent.includes('마침')`, '목록 갱신');
+
+    await js(`window.confirm = () => true; [...document.querySelectorAll('#sched-list button')].find((b) => b.textContent === '지우기').click()`);
+    await until(`document.getElementById('sched-list').textContent.includes('아직 예약이 없습니다')`, '예약 지우기');
+    assert.ok(!(await winTasks.listTasks('PixelDesktopTest')).includes(sc.id), '작업 스케줄러에서도 지운다');
+    await click('#sched-close');
+  }
+
   // Claude API(Anthropic 형식) 연결: 종류를 고르고, 시험하고, 생각과 도구 호출을 거쳐 답한다
   const claude = await fakeAnthropic((b) => {
     if (b.tools?.[0]?.name === 'get_office_code') return { calls: [['get_office_code', { office: '서울' }]] };
@@ -506,6 +565,7 @@ try {
   process.exitCode = 1;
 } finally {
   ws?.close();
+  await winTasks.removeFolder('PixelDesktopTest').catch(() => {});
   const gone = new Promise((r) => app.once('exit', r));
   app.kill();
   await Promise.race([gone, sleep(3000)]);

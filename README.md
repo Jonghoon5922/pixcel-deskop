@@ -228,6 +228,18 @@ PixelCrew의 **[+ 새 세션] → 픽셀**과 끝난 대화의 **이어서 하�
 - 종료 코드 2는 막는다(표준 오류가 이유). JSON 출력의 `decision: "block"`, `continue: false`, `hookSpecificOutput.permissionDecision`(`allow`·`deny`·`ask`), `updatedInput`, `additionalContext`를 읽는다.
 - `transcript_path`는 Claude Code의 기록 형식(JSONL)이 아니라 픽셀 데스크탑의 대화 JSON이다(`title`, `model`, `usage`, `context`, `updated`, `messages`). 대화가 진행되는 동안 계속 갱신된다.
 
+## 예약 실행
+
+사이드바의 **예약 실행**에서 정한 때에 픽셀이 할 일을 하도록 맡긴다. 반복은 한 번, 매일, 평일, 매주 고른 요일, 몇 시간마다 중에서 고르고, 예약마다 할 일, 폴더, LLM 연결, 대화 방식(매번 새 대화 또는 같은 대화에 이어서)을 정한다.
+
+- 실행은 Windows 작업 스케줄러가 맡는다(`\PixelDesktop\<예약 ID>`, `src/core/winTasks.js`). 그래서 앱이 꺼져 있어도 돌고, PC가 꺼져 있어서 놓친 실행은 다음에 켤 때 따라잡는다(`StartWhenAvailable`). 로그온한 동안 그 사용자 권한으로만 돈다(DPAPI로 저장한 키를 풀어야 하기 때문이다). 한 번에 최대 2시간이다.
+- 작업 스케줄러는 `PixelDesktop.exe --run-schedule=<ID>`를 실행한다. 앱이 켜져 있으면 단일 실행 잠금으로 켜진 앱이 받아 실행하고, 꺼져 있으면 창 없이 실행한 뒤 끝낸다. 설정 파일을 쓰는 프로그램은 늘 하나다.
+- 결과는 `[예약] 이름` 대화로 남고, 끝나면 Windows 알림이 뜬다. 알림을 누르면 그 대화를 연다. 예약 목록에 다음 실행 시각, 지난 실행 결과, 건너뛴 도구 수가 나온다.
+- 승인: 사람이 없을 때 도는 일이므로, 승인이 필요한 도구(파일 쓰기·고치기, 명령 실행, 웹 가져오기, 묻도록 한 MCP 도구)는 예약에서 **승인 없이 실행**을 켠 경우에만 실행한다. 끄면 거부한 것으로 처리하고 건너뛴 도구를 기록한다.
+- 같은 대화를 CLI가 쓰는 중이면 그 회차는 건너뛰고 기록한다. 한 번 예약은 실행한 뒤 꺼진다.
+- 앱을 켤 때마다 모든 예약을 다시 등록한다(업데이트로 실행 파일 위치가 바뀌어도 맞게). 설정에 없는 작업은 지운다.
+- 예약 설정은 `settings.json`의 `schedules`에 있다(`src/core/schedule.js`가 검사하고 작업 스케줄러 XML을 만든다).
+
 ## CLI (pixel)
 
 데스크탑과 같은 엔진(`src/core`), 같은 데이터 폴더(`%APPDATA%\PixelDesktop`)를 쓰는 터미널 프로그램이다(`src/cli/pixel.js`). LLM 연결, MCP 서버, 지침·기억, 스킬, 하위 에이전트, 훅을 데스크탑에서 설정한 그대로 쓰고, 대화 기록도 같은 곳에 남는다. CLI에서 나눈 대화는 데스크탑 목록에도 나온다.
@@ -256,7 +268,7 @@ pixel --input-format stream-json --output-format stream-json
 | 위치 | 역할 |
 |---|---|
 | `src/core/` | LLM 연결(`llm.js` OpenAI 호환, `anthropic.js` Claude API), 실행기, 내장 도구, 문서 추출, 저장(`store.js`), 데스크탑과 CLI가 함께 쓰는 실행 환경(`workspace.js`), 비밀 값 암호화(`secret.js`). Electron을 쓰지 않는다 |
-| `src/main/` | 창, 화면과의 통신, 승인 창, 예전 키 옮기기, 업데이트 |
+| `src/main/` | 창, 화면과의 통신, 승인 창, 예전 키 옮기기, 업데이트, 예약 실행 |
 | `src/cli/` | 터미널 프로그램 `pixel` |
 | `src/ui/` | 채팅 화면. `crew-art.js`와 글꼴은 PixelCrew에서 복사했다 |
 

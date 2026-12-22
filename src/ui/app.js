@@ -360,6 +360,9 @@ function renderChrome() {
   ctxParts.push(state.memoryCount < 0 ? '기억 꺼짐' : `기억 ${state.memoryCount}개`);
   ctx.replaceChildren(el('b', '', '지침과 기억'), el('span', '', ctxParts.join(' · ')));
 
+  const sched = $('sched');
+  sched.replaceChildren(el('b', '', '예약 실행'), el('span', '', state.scheduleCount ? `켜진 예약 ${state.scheduleCount}개` : '눌러서 만들기'));
+
   const tools = $('tools');
   const parts = [];
   if (state.mcpCount) parts.push(`MCP ${state.mcpCount}개 중 ${state.mcpReady}개 연결됨`);
@@ -1141,6 +1144,182 @@ window.pixel.onMcp(async (list) => {
   if (mcpDlg.open) renderMcp(list);
   state = await ask('state');
   renderChrome();
+});
+
+// ---------- 예약 실행 ----------
+
+const schedDlg = $('sched-dlg');
+const DAY_NAMES = ['일', '월', '화', '수', '목', '금', '토'];
+const STATUS_TEXT = { done: '마침', stopped: '멈춤', error: '실패', locked: '건너뜀(대화를 다른 곳에서 쓰는 중)' };
+let schedFolder = null;
+const when = (t) => new Date(t).toLocaleString('ko', { month: 'numeric', day: 'numeric', weekday: 'short', hour: '2-digit', minute: '2-digit' });
+
+for (const [i, name] of DAY_NAMES.entries()) {
+  const b = el('label', 'check');
+  const c = Object.assign(el('input'), { type: 'checkbox', value: String(i) });
+  b.append(c, el('span', '', name));
+  $('s-days').append(b);
+}
+function schedResult(text, kind) {
+  $('sched-result').hidden = !text;
+  $('sched-result').textContent = text;
+  $('sched-result').className = `result${kind ? ` ${kind}` : ''}`;
+}
+function schedShowFields() {
+  const r = $('s-repeat').value;
+  $('s-date-box').hidden = r !== 'once';
+  $('s-every-box').hidden = r !== 'hourly';
+  $('s-days').hidden = r !== 'weekly';
+  $('s-time').previousElementSibling.textContent = r === 'hourly' ? '시작 시각' : '시각';
+}
+$('s-repeat').onchange = schedShowFields;
+function schedFolderShow() {
+  $('s-folder').textContent = schedFolder || '폴더 없음';
+  $('s-folder').title = schedFolder || '';
+  $('s-folder-clear').hidden = !schedFolder;
+}
+$('s-folder-pick').onclick = async () => {
+  const f = await ask('scheduleFolder');
+  if (f) {
+    schedFolder = f;
+    schedFolderShow();
+  }
+};
+$('s-folder-clear').onclick = () => {
+  schedFolder = null;
+  schedFolderShow();
+};
+
+let schedProfiles = [];
+/** 폼을 비우거나 예약 하나로 채운다 */
+function schedFill(sc) {
+  $('sched-form-title').textContent = sc ? `예약 고치기: ${sc.name}` : '새 예약';
+  $('s-id').value = sc?.id || '';
+  $('s-name').value = sc?.name || '';
+  $('s-prompt').value = sc?.prompt || '';
+  $('s-repeat').value = sc?.repeat || 'daily';
+  $('s-time').value = sc?.time || '09:00';
+  const tomorrow = new Date(Date.now() + 86400_000);
+  $('s-date').value = sc?.date || `${tomorrow.getFullYear()}-${String(tomorrow.getMonth() + 1).padStart(2, '0')}-${String(tomorrow.getDate()).padStart(2, '0')}`;
+  $('s-every').value = sc?.every || 3;
+  for (const c of $('s-days').querySelectorAll('input')) c.checked = sc ? sc.days.includes(Number(c.value)) : c.value === '1';
+  const sel = $('s-profile');
+  sel.replaceChildren(Object.assign(el('option', '', '지금 고른 연결'), { value: '' }));
+  for (const p of schedProfiles) sel.append(Object.assign(el('option', '', `${p.name} (${p.model})`), { value: p.id }));
+  sel.value = sc?.profile || '';
+  $('s-chat').value = sc?.chat || 'new';
+  $('s-auto').checked = Boolean(sc?.auto);
+  $('s-enabled').checked = sc ? sc.enabled : true;
+  schedFolder = sc ? sc.folder : folder() || null;
+  schedFolderShow();
+  schedShowFields();
+  schedResult('');
+}
+
+function renderSchedules(st) {
+  schedProfiles = st.profiles;
+  const box = $('sched-list');
+  box.replaceChildren();
+  if (!st.supported) box.append(el('p', 'err', '예약 실행은 Windows에서만 쓸 수 있습니다.'));
+  else if (!st.list.length) box.append(el('p', 'note', '아직 예약이 없습니다. 아래에서 만드세요.'));
+  for (const sc of st.list) {
+    const row = el('div', 'tool');
+    const info = el('div');
+    const parts = [sc.when, sc.enabled ? (sc.next ? `다음 ${when(sc.next)}` : '') : '꺼짐'];
+    if (sc.running) parts.push('지금 실행 중');
+    else if (sc.last) parts.push(`지난 실행 ${when(sc.last.at)} ${STATUS_TEXT[sc.last.status] || sc.last.status}${sc.last.skipped?.length ? ` · 건너뛴 도구 ${sc.last.skipped.length}개` : ''}`);
+    info.append(el('b', '', sc.name), el('span', '', parts.filter(Boolean).join(' · ')));
+    info.title = [sc.prompt, sc.last?.error ? `오류: ${sc.last.error}` : '', sc.last?.skipped?.length ? `건너뛴 도구: ${sc.last.skipped.join(', ')}` : ''].filter(Boolean).join('\n\n');
+    row.append(info);
+    if (sc.last?.chatId) {
+      const see = el('button', 'quiet', '결과 보기');
+      see.type = 'button';
+      see.onclick = async () => {
+        schedDlg.close();
+        await openChat(sc.last.chatId).catch((e) => say(e.message, 'idle', 4000));
+      };
+      row.append(see);
+    }
+    const run = el('button', 'quiet', sc.running ? '실행 중' : '지금 실행');
+    run.type = 'button';
+    run.disabled = sc.running || !st.supported;
+    run.onclick = async () => {
+      try {
+        renderSchedules(await ask('scheduleRun', sc.id));
+      } catch (e) {
+        schedResult(e.message, 'bad');
+      }
+    };
+    const edit = el('button', 'quiet', '고치기');
+    edit.type = 'button';
+    edit.onclick = () => {
+      schedFill(sc);
+      $('s-name').focus();
+    };
+    const del = el('button', 'quiet', '지우기');
+    del.type = 'button';
+    del.onclick = async () => {
+      if (!confirm(`"${sc.name}" 예약을 지울까요? 이미 남은 대화는 지우지 않습니다.`)) return;
+      renderSchedules(await ask('scheduleDelete', sc.id));
+      if ($('s-id').value === sc.id) schedFill(null);
+    };
+    row.append(run, edit, del);
+    box.append(row);
+  }
+  $('sched-save').disabled = !st.supported;
+}
+
+$('sched-form').onsubmit = async (ev) => {
+  ev.preventDefault();
+  const draft = {
+    id: $('s-id').value || undefined,
+    name: $('s-name').value,
+    prompt: $('s-prompt').value,
+    repeat: $('s-repeat').value,
+    time: $('s-time').value,
+    date: $('s-date').value,
+    every: Number($('s-every').value),
+    days: [...$('s-days').querySelectorAll('input:checked')].map((c) => Number(c.value)),
+    profile: $('s-profile').value || null,
+    chat: $('s-chat').value,
+    folder: schedFolder,
+    auto: $('s-auto').checked,
+    enabled: $('s-enabled').checked,
+  };
+  $('sched-save').disabled = true;
+  schedResult('작업 스케줄러에 등록하고 있습니다', 'wait');
+  try {
+    const st = await ask('scheduleSave', draft);
+    renderSchedules(st);
+    const saved = st.list.find((x) => x.id === draft.id) || st.list.at(-1);
+    schedFill(null);
+    schedResult(`저장했습니다. ${saved ? `${saved.when}${saved.next ? `, 다음 실행은 ${when(saved.next)}` : ''}` : ''}`);
+  } catch (e) {
+    schedResult(e.message, 'bad');
+  } finally {
+    $('sched-save').disabled = false;
+  }
+  state = await ask('state');
+  renderChrome();
+};
+$('sched-new').onclick = () => schedFill(null);
+$('sched-close').onclick = () => schedDlg.close();
+$('sched').onclick = async () => {
+  renderSchedules(await ask('scheduleState'));
+  schedFill(null);
+  schedDlg.showModal();
+};
+window.pixel.onSchedules(async (st) => {
+  if (schedDlg.open) renderSchedules(st);
+});
+window.pixel.onState((st) => {
+  state = st;
+  for (const id of st.running) busy.add(id);
+  renderChrome();
+});
+window.pixel.onOpen((id) => {
+  for (const d of document.querySelectorAll('dialog[open]')) d.close();
+  openChat(id).catch((e) => say(e.message, 'idle', 4000));
 });
 
 // ---------- 시작 ----------

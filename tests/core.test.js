@@ -19,6 +19,8 @@ import { parseHooks, runHooks } from '../src/core/hooks.js';
 import { loadInstructions, Memory } from '../src/core/context.js';
 import { protect, unprotect, isDpapi, dpapiAvailable } from '../src/core/secret.js';
 import { userPath, shimText } from '../src/core/userpath.js';
+import { describe as describeSchedule, nextRun, normalizeSchedule, ScheduleError, taskXml } from '../src/core/schedule.js';
+import * as winTasks from '../src/core/winTasks.js';
 import { parseSkill, scanSkills, scanAgents, skillBody, skillFile, slashOf } from '../src/core/skills.js';
 
 let base;
@@ -1085,4 +1087,81 @@ test('pixel.cmd 는 Node 가 있으면 Node 로, 없으면 앱 실행 파일로 
   assert.deepEqual(run(`${path.dirname(process.execPath)};${sys}`), { args: ['a', 'b c'], app: '' });
   assert.deepEqual(run(sys), { args: ['a', 'b c'], app: '1' }, 'Node 가 없으면 앱 실행 파일의 Node 모드');
   await fs.rm(dir, { recursive: true, force: true });
+});
+
+test('예약: 값을 검사하고 설명과 다음 실행 시각을 만든다', () => {
+  const now = new Date(2026, 11, 22, 10, 0); // 화요일
+  const make = (d, old) => normalizeSchedule({ prompt: '할 일', time: '09:00', ...d }, { old, newId: () => 'abcd1234', now });
+  assert.throws(() => make({ prompt: ' ' , repeat: 'daily' }), ScheduleError);
+  assert.throws(() => make({ repeat: 'monthly' }), /반복/);
+  assert.throws(() => make({ repeat: 'daily', time: '25:00' }), /시각/);
+  assert.throws(() => make({ repeat: 'once', date: '2026-12-22' }), /지난/);
+  assert.throws(() => make({ repeat: 'weekly', days: [] }), /요일/);
+  assert.throws(() => make({ repeat: 'hourly', every: 24 }), /간격/);
+
+  const daily = make({ repeat: 'daily', name: '  아침\n정리 ' });
+  assert.equal(daily.id, 'abcd1234');
+  assert.equal(daily.name, '아침 정리');
+  assert.equal(describeSchedule(daily), '매일 09:00');
+  assert.deepEqual(nextRun(daily, now), new Date(2026, 11, 23, 9, 0));
+
+  const weekdays = make({ repeat: 'weekdays', time: '11:30' });
+  assert.deepEqual(nextRun(weekdays, now), new Date(2026, 11, 22, 11, 30));
+  const fri = new Date(2026, 11, 25, 12, 0);
+  assert.deepEqual(nextRun(weekdays, fri), new Date(2026, 11, 28, 11, 30), '금요일 뒤에는 월요일');
+
+  const weekly = make({ repeat: 'weekly', days: [0, '6', 6, 9] });
+  assert.deepEqual(weekly.days, [0, 6]);
+  assert.equal(describeSchedule(weekly), '매주 일·토 09:00');
+  assert.deepEqual(nextRun(weekly, now), new Date(2026, 11, 26, 9, 0));
+
+  const hourly = make({ repeat: 'hourly', every: 3 });
+  assert.equal(describeSchedule(hourly), '09:00부터 3시간마다');
+  assert.deepEqual(nextRun(hourly, now), new Date(2026, 11, 22, 12, 0));
+
+  const once = make({ repeat: 'once', date: '2026-12-24', time: '08:15' });
+  assert.equal(describeSchedule(once), '2026-12-24 08:15 한 번');
+  assert.equal(nextRun({ ...once, enabled: false }, now), null);
+  // 꺼진 한 번 예약은 지난 날짜여도 저장할 수 있다(실행이 끝난 예약을 고칠 때)
+  assert.equal(make({ repeat: 'once', date: '2026-12-01', enabled: false }).enabled, false);
+
+  // 고치면 실행 기록을 이어받고, 대화 방식을 바꾸면 이어 쓰던 대화를 놓는다
+  const old = { ...daily, chat: 'same', chatId: 'c1', last: { at: 1, status: 'done' }, created: 5 };
+  const edited = make({ repeat: 'daily', chat: 'same' }, old);
+  assert.deepEqual([edited.id, edited.chatId, edited.last.status, edited.created], ['abcd1234', 'c1', 'done', 5]);
+  assert.equal(make({ repeat: 'daily', chat: 'new' }, old).chatId, null);
+});
+
+test('예약: 작업 스케줄러 XML', () => {
+  const s = normalizeSchedule({ prompt: 'x', name: 'A & <B>', repeat: 'weekly', days: [1, 3], time: '07:05' }, { newId: () => 'id', now: new Date(2026, 0, 2, 3) });
+  const xml = taskXml(s, { command: 'C:\\앱\\PixelDesktop.exe', args: '--run-schedule id' });
+  assert.match(xml, /<StartBoundary>2026-01-02T07:05:00<\/StartBoundary>/);
+  assert.match(xml, /<DaysOfWeek><Monday \/><Wednesday \/><\/DaysOfWeek>/);
+  assert.match(xml, /A &amp; &lt;B&gt;/);
+  assert.match(xml, /<Command>C:\\앱\\PixelDesktop.exe<\/Command>/);
+  assert.match(xml, /<LogonType>InteractiveToken<\/LogonType>/);
+  assert.match(xml, /<StartWhenAvailable>true<\/StartWhenAvailable>/);
+  const h = taskXml({ ...s, repeat: 'hourly', every: 4 }, { command: 'a', args: '' });
+  assert.match(h, /<Interval>PT4H<\/Interval>/);
+  assert.match(taskXml({ ...s, enabled: false }, { command: 'a', args: '' }), /<Enabled>false<\/Enabled>\s*<Hidden>/);
+});
+
+test('예약: 작업 스케줄러에 등록하고 실행하고 지운다', { skip: !winTasks.supported() }, async () => {
+  const folder = 'PixelDesktopTest';
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pixel-task-'));
+  const out = path.join(dir, '결과.txt');
+  const s = normalizeSchedule({ prompt: 'x', name: '시험', repeat: 'daily', time: '03:00' }, { newId: () => 'unit0001' });
+  try {
+    await winTasks.registerTask(folder, s.id, taskXml(s, { command: 'cmd.exe', args: `/d /c echo 한글 > "${out}"` }));
+    assert.ok((await winTasks.listTasks(folder)).includes('unit0001'));
+    await winTasks.runTask(folder, s.id);
+    for (let i = 0; i < 50 && !(await fs.stat(out).catch(() => null)); i++) await new Promise((r) => setTimeout(r, 100));
+    assert.ok(await fs.stat(out).catch(() => null), '즉시 실행');
+    await winTasks.removeTask(folder, s.id);
+    assert.ok(!(await winTasks.listTasks(folder)).includes('unit0001'));
+  } finally {
+    await winTasks.removeTask(folder, s.id).catch(() => {});
+    await winTasks.removeFolder(folder).catch(() => {});
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });
