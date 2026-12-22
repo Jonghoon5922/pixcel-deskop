@@ -253,6 +253,8 @@ try {
     await until(`document.getElementById('cli-shim').textContent.endsWith('pixel.cmd')`, '터미널 명령 파일 경로');
     const shim = await fs.readFile(path.join(data, 'bin', 'pixel.cmd'), 'utf8');
     assert.match(shim, /src[\\/]cli[\\/]pixel\.js/);
+    const info = JSON.parse(await fs.readFile(path.join(data, 'bin', 'pixel.json'), 'utf8'));
+    assert.ok(info.script.endsWith('pixel.js') && info.version);
   }
   await type('hook-text', '{"hooks":{"PreTooluse":[]}}');
   await click('#hook-save');

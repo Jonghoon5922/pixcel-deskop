@@ -1,6 +1,7 @@
 // PixelCrew 연동 점검: node tests/pixelcrew-check.mjs [PixelCrew 폴더]
 // PixelCrew 의 커넥터로 훅을 연결하고, PixelCrew 서버와 실제 앱(가짜 LLM)을 띄워 대화 한 번을 보낸 뒤
 // 서버가 픽셀 데스크탑 세션을 받아 상태·도구·토큰·하위 에이전트 수를 채우는지 확인한다.
+// 끝으로 CLI(pixel)를 PixelCrew 앱 안 터미널에서 띄운 것처럼(PIXELCREW_PTY) 실행해, 서버가 그 세션을 그 터미널에 잇는지 본다.
 // 임시 폴더만 쓰므로(APPDATA·PIXELCREW_HOME 을 바꾼다) 실제 설정은 건드리지 않는다.
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
@@ -168,6 +169,19 @@ try {
   const ended = (await state())[0];
   console.log(`앱을 닫은 뒤: 상태 ${ended?.status}`);
   assert.ok(ended?.events.some((e) => e.type === 'SessionEnd'), 'SessionEnd 이벤트가 없습니다');
+
+  // 6. CLI: PixelCrew 터미널(PIXELCREW_PTY)에서 띄운 pixel 의 세션은 SessionStart 가 전달 스크립트로 가서 터미널과 이어진다
+  const pty = `t${Date.now().toString(36)}cli`;
+  const cli = run(process.execPath, [path.join(import.meta.dirname, '..', 'src', 'cli', 'pixel.js'), '-p', '숙박비 한도 알려줘'], { env: { ...env, PIXEL_DESKTOP_DATA: data, PIXELCREW_PTY: pty, NO_COLOR: '1' }, cwd: work });
+  const cliCode = await new Promise((r) => cli.on('exit', r));
+  assert.equal(cliCode, 0, cli.out);
+  let linked;
+  for (const end = Date.now() + 8_000; Date.now() < end && !linked?.events.some((e) => e.type === 'SessionEnd'); await sleep(200)) linked = (await state()).find((x) => x.pty === pty);
+  if (!linked) console.log(JSON.stringify((await state()).map((x) => ({ id: x.id, pty: x.pty, st: x.status, ev: x.events.map((e) => e.type) })), null, 1), JSON.stringify(JSON.parse(await fs.readFile(path.join(data, "hooks.json"), "utf8")).hooks.SessionStart));
+  console.log(`CLI 세션: 터미널 ${linked?.pty} · 상태 ${linked?.status} · 이벤트 ${linked?.events.map((e) => e.type).join(' → ')}`);
+  assert.ok(linked, `PixelCrew 가 CLI 세션을 터미널(${pty})과 잇지 못했습니다`);
+  assert.match(linked.lastText || '', /12만 원/);
+  assert.ok(linked.events.some((e) => e.type === 'SessionEnd'), 'CLI 를 끝내면 SessionEnd 가 간다');
   ok = true;
   console.log('\nPixelCrew 연동 점검 통과');
 } catch (e) {

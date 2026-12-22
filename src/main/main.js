@@ -291,6 +291,10 @@ function writeShim() {
     const text = shimText({ exe: process.execPath, script: cliScript() });
     const file = path.join(cliDir(), 'pixel.cmd');
     if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== text) fs.writeFileSync(file, text);
+    // 다른 프로그램(PixelCrew)이 pixel.cmd 를 거치지 않고 node 로 바로 띄울 수 있게 위치를 알려 준다
+    const info = `${JSON.stringify({ script: cliScript(), exe: process.execPath, version: app.getVersion() }, null, 2)}\n`;
+    const infoFile = path.join(cliDir(), 'pixel.json');
+    if (!fs.existsSync(infoFile) || fs.readFileSync(infoFile, 'utf8') !== info) fs.writeFileSync(infoFile, info);
   } catch {
     // 못 써도 앱은 쓸 수 있다
   }

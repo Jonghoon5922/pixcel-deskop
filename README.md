@@ -181,17 +181,19 @@ description: 출장 보고서를 회사 양식으로 정리한다. 출장 내역
 훅 종류는 두 가지다.
 
 - `command`: 명령을 실행하고 표준 입력으로 이벤트 JSON을 넘긴다.
-- `http`: 이벤트 JSON을 `url`로 POST한다. `headers`도 넣을 수 있다. 2xx 응답의 본문은 명령의 표준 출력처럼 읽고, 그 밖의 응답과 접속 실패는 막지 않는 오류로 기록만 한다.
+- `http`: 이벤트 JSON을 `url`로 POST한다. `headers`도 넣을 수 있다. 2xx 응답의 본문은 명령의 표준 출력처럼 읽고, 그 밖의 응답과 접속 실패는 막지 않는 오류로 기록만 한다. Claude Code처럼 `"allowedEnvVars": ["이름"]`에 적은 환경 변수만 `url`과 `headers`의 `$이름`·`${이름}` 자리에 채운다(`url`에는 주소 형식으로 바꿔 넣고, 없는 변수는 빈 글자). 적지 않은 변수는 그대로 둔다.
 
 `"async": true`를 붙이면 기다리지 않는다. 결과(막기, 참고 내용)도 읽지 않는다. 알림만 보내는 훅에 쓴다.
 
 ### PixelCrew 연결
 
-PixelCrew 0.10 이후 판은 픽셀 데스크탑을 에이전트로 지원한다. PixelCrew 앱의 에이전트 연결 화면에서 **픽셀 데스크탑**을 연결하면 위 `hooks.json`에 HTTP 훅 8개(`/hook/pixel-desktop`, async)가 들어간다. 앱을 다시 켜지 않아도 바로 반영된다. 연결을 끊으면 PixelCrew가 넣은 훅만 빠지고 직접 넣은 훅은 남는다.
+PixelCrew 0.10 이후 판은 픽셀 데스크탑을 에이전트로 지원한다. PixelCrew 앱의 에이전트 연결 화면에서 **픽셀 데스크탑**을 연결하면 위 `hooks.json`에 훅 8개(async)가 들어간다. SessionStart는 PixelCrew의 전달 스크립트(명령 훅)이고, 나머지는 HTTP 훅(`/hook/pixel-desktop`)이다. 전달 스크립트는 PixelCrew 앱 안 터미널에서 띄운 CLI의 터미널 표식(`PIXELCREW_PTY`)을 실어 보낸다(SessionStart가 HTTP 훅인 예전 연결은 PixelCrew에서 다시 연결한다). 앱을 다시 켜지 않아도 바로 반영된다. 연결을 끊으면 PixelCrew가 넣은 훅만 빠지고 직접 넣은 훅은 남는다.
 
-PixelCrew는 훅으로 상태(일하는 중, 승인 대기, 끝남)와 도구 사용을 받고, `transcript_path`의 대화 JSON에서 제목·모델·토큰·문맥 크기·마지막 응답을, `subagents` 폴더에서 일하는 하위 에이전트 수를 읽는다. 카드의 **대화**는 대화 JSON의 메시지를 말풍선으로 보여 준다(PixelCrew에 `readChat`이 들어간 판부터). 이 때문에 메시지마다 시각(`_ts`, 밀리초)을 남긴다. 터미널 열기는 지원하지 않는다.
+PixelCrew는 훅으로 상태(일하는 중, 승인 대기, 끝남)와 도구 사용을 받고, `transcript_path`의 대화 JSON에서 제목·모델·토큰·문맥 크기·마지막 응답을, `subagents` 폴더에서 일하는 하위 에이전트 수를 읽는다. 카드의 **대화**는 대화 JSON의 메시지를 말풍선으로 보여 준다(PixelCrew에 `readChat`이 들어간 판부터). 이 때문에 메시지마다 시각(`_ts`, 밀리초)을 남긴다.
 
-`node tests/pixelcrew-check.mjs [PixelCrew 폴더]`는 임시 폴더에서 PixelCrew 커넥터·서버와 이 앱을 함께 띄워 연동을 처음부터 끝까지 확인한다. 대화 보기(`/api/chat`)가 질문, 도구 호출과 결과, 답을 순서대로 내주는지도 본다.
+PixelCrew의 **[+ 새 세션] → 픽셀**과 끝난 대화의 **이어서 하기**는 CLI(`pixel`)를 PixelCrew 앱 안 터미널에 띄운다. PixelCrew는 `pixel.cmd` 대신 앱이 켜질 때 적는 `%APPDATA%\PixelDesktop\bin\pixel.json`(`script`, `exe`, `version`)의 스크립트를 `node`로 바로 띄운다. `.cmd`를 거치면 첫 지시를 안전하게 넘길 수 없기 때문이다. 터미널에서 도는 픽셀에는 다른 에이전트처럼 카드의 **지시 보내기**로 지시를 넣는다.
+
+`node tests/pixelcrew-check.mjs [PixelCrew 폴더]`는 임시 폴더에서 PixelCrew 커넥터·서버와 이 앱을 함께 띄워 연동을 처음부터 끝까지 확인한다. 대화 보기(`/api/chat`)가 질문, 도구 호출과 결과, 답을 순서대로 내주는지도 본다. 끝으로 CLI를 `PIXELCREW_PTY`를 준 채로 실행해 PixelCrew가 그 세션을 터미널에 잇는지 본다.
 
 | 이벤트 | 언제 | 넘기는 값(공통 값 외) |
 |---|---|---|
@@ -206,7 +208,7 @@ PixelCrew는 훅으로 상태(일하는 중, 승인 대기, 끝남)와 도구 �
 | `SubagentStop` | 하위 에이전트가 끝날 때 | `agent_id`, `agent_type`, `stop_hook_active` |
 | `SessionEnd` | 대화를 지우거나 앱을 끌 때 | `reason` (`clear`, `prompt_input_exit`) |
 
-- 공통 값: `hook_event_name`, `session_id`(대화 ID), `transcript_path`(대화 JSON 파일), `cwd`(연 폴더, 없으면 홈 폴더), `permission_mode`, `app: "pixel-desktop"`, `model`, `ts`(보낸 시각, 밀리초)
+- 공통 값: `hook_event_name`, `session_id`(대화 ID), `transcript_path`(대화 JSON 파일), `cwd`(연 폴더, 없으면 홈 폴더), `permission_mode`, `app`(`"pixel-desktop"`, CLI는 `"pixel-cli"`), `model`, `ts`(보낸 시각, 밀리초)
 - 내장 도구는 Claude Code의 이름과 입력 모양으로 넘긴다. 그래서 Claude Code용 훅 설정을 그대로 쓸 수 있다. `updatedInput`도 같은 모양으로 받는다.
 
   | 내장 도구 | `tool_name` | `tool_input` |

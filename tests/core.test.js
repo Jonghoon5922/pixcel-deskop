@@ -894,6 +894,15 @@ test('HTTP 훅은 이벤트를 POST 로 보내고 응답 JSON 을 읽으며, asy
     await new Promise((r) => setTimeout(r, 3500));
     assert.ok(got.some((g) => g[0] === '/ok'), 'async HTTP 훅도 보낸다');
     assert.ok(logs.some((x) => x.async && x.code === -1), 'async 명령 훅도 끝나면 기록한다');
+
+    // allowedEnvVars 에 적은 변수만 주소와 헤더에 채운다(PixelCrew 는 ?pty=$PIXELCREW_PTY 로 터미널을 알아본다)
+    const withVars = parseHooks({ Stop: [{ hooks: [{ type: 'http', url: `${url}/v?pty=$PIXELCREW_PTY&x=\${SECRET_X}&y=$NOT_SET`, headers: { 'x-team': 'a-${PIXELCREW_PTY}-$SECRET_X' }, allowedEnvVars: ['PIXELCREW_PTY', 'NOT_SET', 'bad name'] }] }] });
+    process.env.SECRET_X = 'nope';
+    await runHooks(withVars, 'Stop', { session_id: 's' }, { cwd: base, env: { PIXELCREW_PTY: 't 1&2' } });
+    delete process.env.SECRET_X;
+    const v = got.find((g) => g[0].startsWith('/v'));
+    assert.equal(v[0], '/v?pty=t%201%262&x=${SECRET_X}&y=', '허용하지 않은 변수는 채우지 않는다');
+    assert.equal(v[1], 'a-t 1&2-$SECRET_X');
   } finally {
     srv.close();
   }

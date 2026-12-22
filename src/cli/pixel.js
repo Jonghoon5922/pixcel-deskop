@@ -315,7 +315,7 @@ async function main(argv) {
   if (opts.version) return out(`${VERSION}\n`);
 
   const ws = new Workspace({ app: 'pixel-cli' });
-  if (words[0] === 'list' && !opts.print) return listChats(ws, opts.json);
+  if (words.length === 1 && words[0] === 'list' && !opts.print) return listChats(ws, opts.json);
 
   const profile = pickProfile(ws, opts.model);
   const picked = openChat(ws, opts);

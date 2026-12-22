@@ -9,6 +9,8 @@
 //   그 밖: 막지 않는 오류. 기록만 한다.
 // { "type": "http", "url": "http://...", "headers": {...} } 는 이벤트 JSON 을 POST 로 보낸다(Claude Code 의 HTTP 훅).
 //   2xx 응답의 본문을 명령의 표준 출력처럼 읽는다. 그 밖의 응답과 접속 실패는 막지 않는 오류다.
+//   "allowedEnvVars": ["이름", ...] 에 적은 환경 변수만 url 과 headers 의 $이름 · ${이름} 자리에 채운다(Claude Code 와 같다).
+//   url 에는 값을 주소 형식으로 바꿔 넣는다. 없는 변수는 빈 글자가 된다. PixelCrew 는 ?pty=$PIXELCREW_PTY 로 터미널을 알아본다.
 // "async": true 인 훅은 기다리지 않는다. 결과(결정, 참고 내용)도 읽지 않는다. 알림만 보내는 훅(PixelCrew 등)에 쓴다.
 import { spawn } from 'node:child_process';
 import { killTree } from './proc.js';
@@ -50,7 +52,8 @@ export function parseHooks(value) {
             }
             if (!/^https?:$/.test(url.protocol)) throw new HookConfigError(`"${event}"의 HTTP 훅 주소는 http 나 https 여야 합니다.`);
             const headers = h.headers && typeof h.headers === 'object' && !Array.isArray(h.headers) ? Object.fromEntries(Object.entries(h.headers).map(([k, v]) => [k, String(v)])) : {};
-            return { type: 'http', url: url.href, headers, timeout, async, label: url.href };
+            const vars = Array.isArray(h.allowedEnvVars) ? h.allowedEnvVars.filter((x) => typeof x === 'string' && ENV_NAME.test(x)) : [];
+            return { type: 'http', url: String(h.url), headers, vars, timeout, async, label: String(h.url) };
           }
           if (h?.type !== 'command' || typeof h.command !== 'string' || !h.command.trim()) throw new HookConfigError(`"${event}"의 훅은 { "type": "command", "command": "..." } 이나 { "type": "http", "url": "..." } 모양이어야 합니다.`);
           return { type: 'command', command: h.command, timeout, async, label: h.command };
@@ -59,6 +62,17 @@ export function parseHooks(value) {
     });
   }
   return out;
+}
+
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+
+/** allowedEnvVars 에 적은 변수만 $이름 · ${이름} 자리에 채운다 */
+export function expandVars(text, vars, env, encode = (x) => x) {
+  if (!vars?.length) return text;
+  return text.replace(/\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/g, (all, a, b) => {
+    const name = a || b;
+    return vars.includes(name) ? encode(env[name] ?? '') : all;
+  });
 }
 
 /** matcher 는 전체 일치로 본다. 비었거나 * 이면 모두 맞는다 */
@@ -116,7 +130,12 @@ export async function runHttp(url, input, { headers = {}, timeout = DEFAULT_TIME
   }
 }
 
-const runOne = (h, input, { cwd, env }) => (h.type === 'http' ? runHttp(h.url, input, { headers: h.headers, timeout: h.timeout }) : runCommand(h.command, input, { cwd, timeout: h.timeout, env }));
+function runOne(h, input, { cwd, env }) {
+  if (h.type !== 'http') return runCommand(h.command, input, { cwd, timeout: h.timeout, env });
+  const all = { ...process.env, ...env };
+  const headers = Object.fromEntries(Object.entries(h.headers).map(([k, v]) => [k, expandVars(v, h.vars, all)]));
+  return runHttp(expandVars(h.url, h.vars, all, encodeURIComponent), input, { headers, timeout: h.timeout });
+}
 
 /**
  * 이벤트에 맞는 훅을 모두(동시에) 실행하고 결과를 합친다.
