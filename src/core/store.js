@@ -1,0 +1,148 @@
+// 설정과 대화를 사용자 데이터 폴더에 JSON 으로 저장한다.
+import fs from 'node:fs';
+import path from 'node:path';
+
+const ID = /^[0-9a-f-]{36}$/;
+
+function readJson(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'));
+  } catch {
+    return null;
+  }
+}
+
+/** 쓰는 도중에 꺼져도 파일이 깨지지 않도록 임시 파일에 쓰고 바꿔치기한다 */
+function writeJson(file, data) {
+  const tmp = `${file}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 1));
+  fs.renameSync(tmp, file);
+}
+
+export class Store {
+  constructor(dir) {
+    this.settingsFile = path.join(dir, 'settings.json');
+    this.chatDir = path.join(dir, 'conversations');
+    fs.mkdirSync(this.chatDir, { recursive: true });
+    const saved = readJson(this.settingsFile);
+    if (!saved && fs.existsSync(this.settingsFile)) {
+      // 읽지 못한 설정을 덮어써서 잃지 않도록 따로 남긴다
+      fs.copyFileSync(this.settingsFile, `${this.settingsFile}.broken`);
+    }
+    this.settings = { profiles: [], activeProfile: null, lastFolder: null, mcp: [], builtin: {}, skillsOff: [], claudeSkills: false, ...saved };
+    this.index = new Map(); // 대화 ID → 요약
+    this.mtimes = new Map(); // 대화 ID → 마지막으로 읽은 파일 시각
+    this.refresh();
+  }
+
+  /** 다른 프로그램(CLI 등)이 고치거나 만든 대화를 목록에 반영한다. 바뀐 파일만 다시 읽는다 */
+  refresh() {
+    const seen = new Set();
+    for (const f of fs.readdirSync(this.chatDir)) {
+      const id = f.slice(0, -5);
+      if (!f.endsWith('.json') || !ID.test(id)) continue;
+      seen.add(id);
+      let mtime;
+      try {
+        mtime = fs.statSync(path.join(this.chatDir, f)).mtimeMs;
+      } catch {
+        continue;
+      }
+      if (this.mtimes.get(id) === mtime) continue;
+      const c = readJson(path.join(this.chatDir, f));
+      if (c?.id === id) {
+        this.index.set(id, summary(c));
+        this.mtimes.set(id, mtime);
+      }
+    }
+    for (const id of this.index.keys()) if (!seen.has(id)) this.index.delete(id);
+  }
+
+  /** 마지막으로 읽거나 쓴 뒤에 다른 프로그램이 대화 파일을 바꿨는지 */
+  changed(id) {
+    try {
+      return fs.statSync(this.file(id)).mtimeMs !== this.mtimes.get(id);
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 답변하는 동안 대화를 잠근다. 다른 프로그램이 잠가 두었으면 오류를 던진다. 돌려준 함수로 푼다.
+   * 잠근 프로그램이 죽었으면(pid 가 없으면) 잠금을 무시한다.
+   */
+  lock(id, app) {
+    const file = `${this.file(id).slice(0, -5)}.lock`;
+    const held = readJson(file);
+    if (held && held.pid !== process.pid && alive(held.pid)) {
+      throw Object.assign(new Error(`${held.app === 'pixel-cli' ? 'CLI(pixel)' : '픽셀 데스크탑'}에서 이 대화의 답변을 작성하고 있습니다. 끝난 뒤에 보내 주세요.`), { kind: 'locked' });
+    }
+    fs.writeFileSync(file, JSON.stringify({ pid: process.pid, app, at: Date.now() }));
+    return () => {
+      try {
+        if (readJson(file)?.pid === process.pid) fs.rmSync(file, { force: true });
+      } catch { /* 이미 지워졌다 */ }
+    };
+  }
+
+  saveSettings() {
+    writeJson(this.settingsFile, this.settings);
+  }
+
+  file(id) {
+    if (!ID.test(id)) throw new Error('잘못된 대화 ID입니다.');
+    return path.join(this.chatDir, `${id}.json`);
+  }
+
+  /** 하위 에이전트의 대화. Claude Code 처럼 <대화 파일 이름>/subagents/ 에 둔다(PixelCrew 가 일하는 하위 에이전트 수를 셀 수 있게) */
+  saveSub(id, agentId, data) {
+    if (!/^[0-9a-f]{8}$/.test(agentId)) return;
+    const dir = path.join(this.chatDir, id, 'subagents');
+    fs.mkdirSync(dir, { recursive: true });
+    writeJson(path.join(dir, `${agentId}.json`), { ...data, saved: Date.now() });
+  }
+
+  list() {
+    this.refresh();
+    return [...this.index.values()].sort((a, b) => b.updated - a.updated);
+  }
+
+  load(id) {
+    const file = this.file(id);
+    const c = readJson(file);
+    if (c) {
+      try {
+        this.mtimes.set(id, fs.statSync(file).mtimeMs);
+      } catch { /* 방금 지워졌다 */ }
+    }
+    return c;
+  }
+
+  save(chat) {
+    chat.updated = Date.now();
+    writeJson(this.file(chat.id), chat);
+    this.index.set(chat.id, summary(chat));
+    try {
+      this.mtimes.set(chat.id, fs.statSync(this.file(chat.id)).mtimeMs);
+    } catch { /* 저장 직후 지워졌다 */ }
+  }
+
+  remove(id) {
+    fs.rmSync(this.file(id), { force: true });
+    fs.rmSync(path.join(this.chatDir, id), { recursive: true, force: true });
+    this.index.delete(id);
+    this.mtimes.delete(id);
+    fs.rmSync(`${this.file(id).slice(0, -5)}.lock`, { force: true });
+  }
+}
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === 'EPERM';
+  }
+}
+
+const summary = ({ id, title, updated, folder }) => ({ id, title, updated, folder });

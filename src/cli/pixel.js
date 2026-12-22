@@ -1,0 +1,515 @@
+#!/usr/bin/env node
+// PixelCli: 픽셀 데스크탑과 같은 엔진·설정·대화 기록을 쓰는 터미널 프로그램.
+//   pixel                         대화형
+//   pixel -p "질문"               한 번 묻고 답을 출력한 뒤 끝낸다
+//   pixel -c | --resume <ID>      이어서 하기
+//   pixel --input-format stream-json --output-format stream-json   다른 프로그램이 띄워 JSON 줄로 주고받는다
+//   pixel list [--json]           대화 목록
+import fs from 'node:fs';
+import path from 'node:path';
+import readline from 'node:readline';
+import { parseArgs, styleText } from 'node:util';
+import { Workspace, dataDir } from '../core/workspace.js';
+
+const VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
+
+const HELP = `PixelCli ${VERSION} — 픽셀 데스크탑의 터미널판
+
+사용법
+  pixel [질문]                  대화형으로 시작합니다(질문을 주면 그것부터 보냅니다)
+  pixel -p "질문"               답을 출력하고 끝냅니다
+  pixel list [--json]           최근 대화 목록을 봅니다
+
+옵션
+  -p, --print                   한 번만 답하고 끝냅니다
+  -c, --continue                이 폴더에서 마지막으로 나눈 대화를 이어 갑니다
+  -r, --resume <ID>             그 대화를 이어 갑니다(ID 앞부분만 줘도 됩니다)
+  -m, --model <이름>            쓸 LLM 연결(연결 이름이나 모델명). 없으면 데스크탑에서 고른 연결
+      --cwd <폴더>              작업 폴더(기본: 지금 폴더)
+      --no-folder               폴더 없이 대화합니다(파일 도구를 쓰지 않음)
+      --yes                     승인이 필요한 도구를 묻지 않고 실행합니다(-p, stream-json 에서)
+      --no-mcp                  MCP 서버를 켜지 않습니다
+      --output-format <형식>    text(기본) | json | stream-json
+      --input-format <형식>     text(기본) | stream-json
+  -v, --version                 버전
+  -h, --help                    이 도움말
+
+대화형 명령: /help, /new, /model [이름], /exit
+설정·대화 기록 폴더: ${dataDir()}
+`;
+
+// 화면(src/ui/app.js)과 같은 문구
+const LABEL = {
+  list_files: (a) => `폴더 보기: ${a.path || '맨 위'}`,
+  find_files: (a) => `파일 찾기: ${a.name || ''}`,
+  search_text: (a) => `내용 찾기: ${a.query || ''}${a.path ? ` (${a.path})` : ''}`,
+  read_document: (a) => `읽기: ${a.path || ''}`,
+  write_file: (a) => `파일 쓰기: ${a.path || ''}`,
+  edit_file: (a) => `파일 고치기: ${a.path || ''}`,
+  run_command: (a) => `명령 실행: ${String(a.command || '').split('\n')[0].slice(0, 60)}`,
+  web_fetch: (a) => `웹 가져오기: ${a.url || ''}`,
+  run_agent: (a) => `하위 작업: ${a.description || ''}${a.agent && a.agent !== 'general' ? ` (${a.agent})` : ''}`,
+  use_skill: (a) => `스킬: ${a.name || ''}${a.file ? ` · ${a.file}` : ''}`,
+  save_memory: (a) => `기억하기: ${a.text || ''}`,
+  delete_memory: (a) => `기억 지우기: ${a.text || ''}`,
+};
+const toolLabel = (name, args, label) => label || (Object.hasOwn(LABEL, name) ? LABEL[name](args || {}) : name);
+// 명령 실행은 매번 내용이 달라 "항상 허용"을 주지 않는다(데스크탑과 같다)
+const NO_ALWAYS = new Set(['run_command']);
+
+class CliError extends Error {}
+
+function parse(argv) {
+  const { values, positionals } = parseArgs({
+    args: argv,
+    allowPositionals: true,
+    options: {
+      print: { type: 'boolean', short: 'p' },
+      continue: { type: 'boolean', short: 'c' },
+      resume: { type: 'string', short: 'r' },
+      model: { type: 'string', short: 'm' },
+      cwd: { type: 'string' },
+      'no-folder': { type: 'boolean' },
+      yes: { type: 'boolean' },
+      'no-mcp': { type: 'boolean' },
+      json: { type: 'boolean' },
+      'output-format': { type: 'string', default: 'text' },
+      'input-format': { type: 'string', default: 'text' },
+      version: { type: 'boolean', short: 'v' },
+      help: { type: 'boolean', short: 'h' },
+    },
+  });
+  if (!['text', 'json', 'stream-json'].includes(values['output-format'])) throw new CliError('--output-format 은 text, json, stream-json 중 하나입니다.');
+  if (!['text', 'stream-json'].includes(values['input-format'])) throw new CliError('--input-format 은 text, stream-json 중 하나입니다.');
+  if (values['input-format'] === 'stream-json' && values['output-format'] !== 'stream-json') throw new CliError('--input-format stream-json 은 --output-format stream-json 과 함께 씁니다.');
+  return { opts: values, words: positionals };
+}
+
+// ---------- 출력 ----------
+
+const out = (s) => process.stdout.write(s);
+const err = (s) => process.stderr.write(s);
+const dim = (s, stream = process.stdout) => styleText('dim', s, { stream });
+const paint = (fmt, s, stream = process.stdout) => styleText(fmt, s, { stream });
+
+function approvalText(a) {
+  const x = a.args || {};
+  if (!a.builtin) return `${a.server} 서버의 ${a.tool}\n${JSON.stringify(x, null, 2)}`;
+  if (a.tool === 'write_file') return `파일 만들기(있으면 덮어쓰기): ${x.path}\n${String(x.content || '(빈 파일)').split('\n').slice(0, 30).join('\n')}`;
+  if (a.tool === 'run_command') return `작업 폴더에서 이 명령을 실행합니다\n${x.command}`;
+  if (a.tool === 'web_fetch') return `이 주소에 접속해 내용을 가져옵니다\n${x.url}`;
+  if (a.tool === 'edit_file') {
+    const lines = [];
+    for (const [mark, text] of [['-', x.old_text], ['+', x.new_text]]) for (const l of String(text ?? '').split('\n')) lines.push(`${mark} ${l}`);
+    return `파일 고치기: ${x.path}\n${lines.join('\n')}`;
+  }
+  return `${a.label}\n${JSON.stringify(x, null, 2)}`;
+}
+
+// ---------- 실행 ----------
+
+class Session {
+  constructor({ ws, profile, chat, isNew, opts, ask }) {
+    this.ws = ws;
+    this.profile = profile;
+    this.chat = chat;
+    this.isNew = isNew;
+    this.opts = opts;
+    this.ask = ask; // 대화형 승인 질문(없으면 묻지 않는다)
+    this.started = false; // SessionStart 를 보냈는지
+    this.allowed = new Set(); // 이번 실행 동안 "항상 허용"한 도구
+    this.ctl = null;
+    this.approvals = new Map(); // stream-json 에서 답을 기다리는 승인 ID → resolve
+  }
+
+  get format() {
+    return this.opts['output-format'];
+  }
+
+  emit(e) {
+    if (this.format === 'stream-json') out(`${JSON.stringify({ ...e, session_id: this.chat.id })}\n`);
+  }
+
+  async approve(info, signal) {
+    const key = info.builtin ? `픽셀:${info.tool}` : `${info.server}:${info.tool}`;
+    if (this.allowed.has(key)) return 'once';
+    if (this.opts.yes) return 'once';
+    if (this.format === 'stream-json') {
+      // 띄운 프로그램이 {"type":"approval","id":...,"answer":...} 로 답한다
+      this.emit({ type: 'approval', ...info, noAlways: Boolean(info.builtin && NO_ALWAYS.has(info.tool)) });
+      const answer = await new Promise((resolve) => {
+        const stop = () => resolve('stopped');
+        if (signal?.aborted) return stop();
+        signal?.addEventListener('abort', stop, { once: true });
+        this.approvals.set(info.id, (a) => {
+          signal?.removeEventListener('abort', stop);
+          resolve(a);
+        });
+      });
+      this.approvals.delete(info.id);
+      this.emit({ type: 'approval-end', id: info.id, answer });
+      if (answer === 'always' && !(info.builtin && NO_ALWAYS.has(info.tool))) this.allowed.add(key);
+      return answer;
+    }
+    if (!this.ask) {
+      err(paint('yellow', `승인이 필요한 도구를 실행하지 않았습니다: ${info.label} (--yes 를 주면 실행합니다)\n`, process.stderr));
+      return 'deny';
+    }
+    const noAlways = info.builtin && NO_ALWAYS.has(info.tool);
+    out(`\n${paint('yellow', '승인이 필요합니다')}${info.agent ? dim(` (하위 작업: ${info.agent})`) : ''}\n${approvalText(info).replace(/^/gm, '  ')}\n`);
+    const choices = noAlways ? '[y] 실행  [n] 거부' : '[y] 한 번  [a] 이번 실행 동안 항상  [n] 거부';
+    for (;;) {
+      const raw = await this.ask(`${choices} › `, signal);
+      if (raw === null || signal?.aborted) return 'stopped';
+      const a = raw.trim().toLowerCase();
+      if (a === 'y' || a === 'ㅛ') return 'once';
+      if ((a === 'a' || a === 'ㅁ') && !noAlways) {
+        this.allowed.add(key);
+        return 'always';
+      }
+      if (a === 'n' || a === 'ㅜ' || a === '') return 'deny';
+    }
+  }
+
+  /** 질문 하나를 보내고 답이 끝날 때까지 기다린다. end 이벤트를 돌려준다 */
+  async send(text) {
+    const content = String(text || '').trim();
+    if (!content) throw new CliError('보낼 내용이 비어 있습니다.');
+    const release = this.ws.store.lock(this.chat.id, 'pixel-cli');
+    this.ctl = new AbortController();
+    try {
+      this.chat.messages.push({ role: 'user', content, _ts: Date.now() });
+      this.chat.title ||= content.replace(/\s+/g, ' ').slice(0, 40);
+      this.chat.lastError = undefined;
+      this.ws.store.save(this.chat);
+      let streamed = false; // 이번 답을 조각으로 이미 출력했는지
+      let reasoning = false;
+      const on = (e) => {
+        if (e.type === 'message' || e.type === 'tool-end') this.ws.store.save(this.chat);
+        this.emit(e);
+        if (this.format === 'stream-json') return;
+        const talk = this.format === 'text' && !this.opts.print; // 대화형만 과정을 보여 준다
+        if (e.type === 'delta') {
+          if (e.reasoning && talk) {
+            if (!reasoning) out(dim('생각: '));
+            reasoning = true;
+            out(dim(e.reasoning));
+          }
+          if (e.text) {
+            if (reasoning && talk) out('\n\n');
+            reasoning = false;
+            if (this.format === 'text') out(e.text);
+            streamed = true;
+          }
+        } else if (e.type === 'message' && e.message.role === 'assistant') {
+          if (!streamed && e.message.content && this.format === 'text') out(e.message.content);
+          if ((streamed || e.message.content) && this.format === 'text') out('\n');
+          streamed = false;
+          reasoning = false;
+        } else if (e.type === 'message' && e.message._hook && talk) {
+          out(dim(`${e.message.content}\n`));
+        } else if (e.type === 'tool-start' && talk) {
+          out(paint('cyan', `● ${toolLabel(e.name, e.args, e.label)}\n`));
+        } else if (e.type === 'tool-end' && talk) {
+          const m = e.message;
+          out(dim(`  ${m._ok ? '└' : paint('red', '└ 실패')} ${m._summary || ''}\n`));
+        } else if (e.type === 'sub-step' && talk) {
+          out(dim(`  → ${toolLabel(e.name, e.args, e.label)}\n`));
+        } else if (e.type === 'skill' && talk) {
+          out(dim(`스킬 적용: ${e.name}\n`));
+        } else if (e.type === 'context' && talk) {
+          const files = e.files.map((f) => (f === '내 지침' ? f : f.split(/[\\/]/).slice(-2).join('/')));
+          out(dim(`적용: ${[...files, e.memories ? `기억 ${e.memories}개` : ''].filter(Boolean).join(', ')}\n`));
+        }
+      };
+      const end = await this.ws.runTurn(this.chat, {
+        profile: this.profile,
+        isNew: this.isNew,
+        firstInSession: !this.started,
+        signal: this.ctl.signal,
+        on,
+        approve: (info, signal) => this.approve(info, signal),
+      });
+      this.started = true;
+      this.isNew = false;
+      this.chat.lastError = end.status === 'error' ? end.error : undefined;
+      this.ws.store.save(this.chat);
+      this.emit(end);
+      return end;
+    } finally {
+      this.ctl = null;
+      release();
+    }
+  }
+
+  stop() {
+    this.ctl?.abort();
+  }
+
+  answer(id, answer) {
+    this.approvals.get(id)?.(['once', 'always', 'deny'].includes(answer) ? answer : 'deny');
+  }
+
+  async close() {
+    if (this.started) await Promise.race([this.ws.endSession(this.chat, this.profile), new Promise((r) => setTimeout(r, 3000))]).catch(() => {});
+  }
+}
+
+const lastText = (chat) => [...chat.messages].reverse().find((m) => m.role === 'assistant' && m.content)?.content || '';
+
+function endNote(end) {
+  if (end.status === 'error') return `오류: ${end.error}`;
+  if (end.status === 'stopped') return '멈췄습니다.';
+  if (end.status === 'limit') return '도구를 너무 많이 불러 여기서 멈췄습니다.';
+  if (end.status === 'hook-stop') return `훅이 멈췄습니다${end.reason ? `: ${end.reason}` : ''}`;
+  if (end.status === 'bad-tools') return '모델이 도구를 올바르게 부르지 못해 멈췄습니다.';
+  return '';
+}
+
+/** 대화를 고르거나 새로 만든다 */
+function openChat(ws, opts) {
+  const folderOf = () => (opts['no-folder'] ? null : path.resolve(opts.cwd || process.cwd()));
+  if (opts.resume) {
+    const hits = ws.store.list().filter((c) => c.id.startsWith(opts.resume));
+    if (hits.length !== 1) throw new CliError(hits.length ? `"${opts.resume}"로 시작하는 대화가 ${hits.length}개입니다. ID를 더 길게 주세요.` : `대화를 찾을 수 없습니다: ${opts.resume}`);
+    const chat = ws.store.load(hits[0].id);
+    if (opts.cwd) chat.folder = folderOf();
+    else if (chat.folder && !fs.existsSync(chat.folder)) chat.folder = null;
+    return { chat, isNew: false };
+  }
+  if (opts.continue) {
+    const folder = folderOf();
+    const hit = ws.store.list().find((c) => (c.folder || null) === folder);
+    if (!hit) throw new CliError('이 폴더에서 나눈 대화가 없습니다.');
+    return { chat: ws.store.load(hit.id), isNew: false };
+  }
+  return { chat: null, isNew: true, folder: folderOf() };
+}
+
+function pickProfile(ws, name) {
+  if (!ws.settings.profiles.length) throw new CliError('등록된 LLM 연결이 없습니다. 픽셀 데스크탑에서 먼저 연결해 주세요.');
+  if (!name) {
+    const p = ws.activeProfile();
+    if (!p) throw new CliError('고른 LLM 연결이 없습니다. --model 로 연결 이름을 주세요.');
+    return p;
+  }
+  const p = ws.profileNamed(name);
+  if (!p) throw new CliError(`"${name}" 연결이 없습니다. 있는 연결: ${ws.settings.profiles.map((x) => x.name).join(', ')}`);
+  return p;
+}
+
+function listChats(ws, json) {
+  const list = ws.store.list();
+  if (json) return out(`${JSON.stringify(list)}\n`);
+  if (!list.length) return out('대화가 없습니다.\n');
+  for (const c of list.slice(0, 30)) {
+    const when = new Date(c.updated).toLocaleString('ko', { dateStyle: 'short', timeStyle: 'short' });
+    out(`${c.id.slice(0, 8)}  ${dim(when)}  ${c.title}${c.folder ? dim(`  ${c.folder}`) : ''}\n`);
+  }
+}
+
+async function main(argv) {
+  if (Number(process.versions.node.split('.')[0]) < 22) throw new CliError(`Node.js 22 이상이 필요합니다(지금 ${process.versions.node}).`);
+  const { opts, words } = parse(argv);
+  if (opts.help) return out(HELP);
+  if (opts.version) return out(`${VERSION}\n`);
+
+  const ws = new Workspace({ app: 'pixel-cli' });
+  if (words[0] === 'list' && !opts.print) return listChats(ws, opts.json);
+
+  const profile = pickProfile(ws, opts.model);
+  const picked = openChat(ws, opts);
+  const streamIn = opts['input-format'] === 'stream-json';
+  const interactive = !opts.print && !streamIn && opts['output-format'] === 'text';
+  // 앱 실행 파일(Electron)의 Node 모드는 콘솔 프로그램이 아니라서 키보드 입력을 받지 못한다
+  if (interactive && process.versions.electron && !process.stdin.isTTY && process.stdout.isTTY) {
+    throw new CliError('이 PC에 Node.js 22 이상이 없어 픽셀 데스크탑 실행 파일로 실행했습니다. 이 방식은 키보드 입력을 받지 못해 대화형으로 쓸 수 없습니다.\nNode.js 22 이상을 설치하거나, pixel -p "질문" 처럼 한 번씩 물어 주세요.');
+  }
+  let prompt = words.join(' ').trim();
+  if (opts.print && !prompt && !process.stdin.isTTY) prompt = (await readAll(process.stdin)).trim();
+  if (opts.print && !prompt) throw new CliError('-p 에 보낼 질문을 주세요.');
+
+  if (!opts['no-mcp']) ws.startServers().catch(() => {});
+  const newChat = () => ws.newChat('', picked.folder ?? null);
+
+  // 대화형 입력: 받은 줄을 쌓아 두고 꺼내 쓴다. 파이프로 여러 줄을 한꺼번에 넣어도 잃지 않는다
+  let rl = null;
+  let closed = false;
+  const queue = [];
+  let waiter = null;
+  const lineOf = (q, signal) =>
+    new Promise((resolve) => {
+      if (queue.length) return resolve(queue.shift());
+      if (closed) return resolve(null);
+      rl.setPrompt(q);
+      rl.prompt();
+      waiter = resolve;
+      signal?.addEventListener('abort', () => {
+        if (waiter === resolve) {
+          waiter = null;
+          resolve(null);
+        }
+      }, { once: true });
+    });
+  const ask = interactive ? lineOf : null;
+
+  const session = new Session({ ws, profile, chat: picked.chat || newChat(), isNew: picked.isNew, opts, ask });
+  const waitMcp = async () => {
+    if (opts['no-mcp'] || !ws.mcpConfigs().some((c) => c.enabled)) return;
+    if (interactive) out(dim('MCP 서버를 켜는 중…\r'));
+    await ws.serversSettled();
+    if (interactive) out('                      \r');
+  };
+  const sendOne = async (text) => {
+    await waitMcp();
+    return session.send(text);
+  };
+
+  const finish = async (code) => {
+    await session.close();
+    await Promise.race([ws.stopServers(true), new Promise((r) => setTimeout(r, 3000))]).catch(() => {});
+    rl?.close();
+    return code;
+  };
+
+  // ----- 한 번만 답하기 -----
+  if (opts.print && !streamIn) {
+    session.emit({ type: 'init', version: VERSION, profile: profile.name, model: profile.model, cwd: session.chat.folder });
+    const end = await sendOne(prompt);
+    if (opts['output-format'] === 'json') out(`${JSON.stringify({ session_id: session.chat.id, status: end.status, text: lastText(session.chat), usage: end.usage, error: end.error })}\n`);
+    const note = endNote(end);
+    if (note && opts['output-format'] === 'text') err(`${note}\n`);
+    return finish(end.status === 'error' ? 1 : 0);
+  }
+
+  // ----- 다른 프로그램이 JSON 줄로 주고받기 -----
+  if (streamIn) {
+    session.emit({ type: 'init', version: VERSION, profile: profile.name, model: profile.model, cwd: session.chat.folder });
+    let turn = prompt ? sendOne(prompt) : null;
+    const lines = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+    for await (const line of lines) {
+      if (!line.trim()) continue;
+      let msg;
+      try {
+        msg = JSON.parse(line);
+      } catch {
+        session.emit({ type: 'error', error: '올바른 JSON 줄이 아닙니다.' });
+        continue;
+      }
+      if (msg.type === 'user') {
+        if (session.ctl) {
+          session.emit({ type: 'error', error: '아직 답변을 작성하고 있습니다.' });
+          continue;
+        }
+        turn = sendOne(msg.text).catch((e) => session.emit({ type: 'error', error: e.message }));
+      } else if (msg.type === 'approval') session.answer(msg.id, msg.answer);
+      else if (msg.type === 'interrupt') session.stop();
+      else session.emit({ type: 'error', error: `모르는 type: ${msg.type}` });
+    }
+    await turn;
+    return finish(0);
+  }
+
+  // ----- 대화형 -----
+  rl = readline.createInterface({ input: process.stdin, output: process.stdout, terminal: process.stdin.isTTY, historySize: 200 });
+  rl.on('line', (l) => {
+    const w = waiter;
+    waiter = null;
+    if (w) w(l);
+    else queue.push(l);
+  });
+  rl.on('close', () => {
+    closed = true;
+    const w = waiter;
+    waiter = null;
+    w?.(null);
+  });
+  let quitAsked = false;
+  rl.on('SIGINT', () => {
+    if (session.ctl) {
+      session.stop();
+      return;
+    }
+    if (quitAsked) rl.close();
+    quitAsked = true;
+    out(dim('\n끝내려면 Ctrl+C 를 한 번 더 누르거나 /exit 를 입력하세요.\n'));
+    rl.prompt();
+  });
+  out(`${paint('bold', '픽셀')} ${dim(`${VERSION} · ${profile.name} (${profile.model})`)}\n`);
+  out(dim(`${session.chat.folder ? `폴더: ${session.chat.folder}` : '폴더 없이 대화합니다'}${picked.isNew ? '' : ` · 이어서: ${session.chat.title}`}\n`));
+  out(dim('/help 로 명령을 봅니다. 줄 끝에 \\ 를 쓰면 다음 줄로 이어 씁니다.\n\n'));
+
+  let next = prompt;
+  for (;;) {
+    let text = next;
+    next = '';
+    if (!text) {
+      text = await lineOf(paint('green', '› '));
+      if (text === null) break;
+      // 줄 끝 \ 로 여러 줄 입력
+      while (text.endsWith('\\')) {
+        const more = await lineOf(paint('green', '  '));
+        if (more === null) break;
+        text = `${text.slice(0, -1)}\n${more}`;
+      }
+    }
+    quitAsked = false;
+    const t = text.trim();
+    if (!t) continue;
+    if (t === '/exit' || t === '/quit') break;
+    if (t === '/help') {
+      out('/new          새 대화를 시작합니다\n/model [이름]  연결을 보거나 바꿉니다\n/exit         끝냅니다\n/<스킬> 할 일  스킬을 골라 시킵니다\nCtrl+C        답변을 멈춥니다(두 번 누르면 끝냅니다)\n');
+      continue;
+    }
+    if (t === '/new') {
+      await session.close();
+      Object.assign(session, { chat: newChat(), isNew: true, started: false });
+      out(dim('새 대화를 시작합니다.\n'));
+      continue;
+    }
+    if (t === '/model' || t.startsWith('/model ')) {
+      const name = t.slice(6).trim();
+      if (!name) {
+        out(ws.settings.profiles.map((p) => `${p.id === session.profile.id ? '●' : ' '} ${p.name} (${p.model})`).join('\n') + '\n');
+        continue;
+      }
+      try {
+        session.profile = pickProfile(ws, name);
+        out(dim(`이제 ${session.profile.name} (${session.profile.model}) 로 답합니다.\n`));
+      } catch (e) {
+        out(`${paint('red', e.message)}\n`);
+      }
+      continue;
+    }
+    try {
+      const end = await sendOne(text);
+      const note = endNote(end);
+      if (note) out(`${paint(end.status === 'error' ? 'red' : 'yellow', note)}\n`);
+      if (end.usage) out(dim(`토큰 ${end.usage.input.toLocaleString('ko')} 입력 · ${end.usage.output.toLocaleString('ko')} 출력 · ${session.chat.id.slice(0, 8)}\n`));
+      out('\n');
+    } catch (e) {
+      out(`${paint('red', e.message)}\n`);
+    }
+    if (closed && !queue.length) break;
+  }
+  return finish(0);
+}
+
+function readAll(stream) {
+  return new Promise((resolve, reject) => {
+    const parts = [];
+    stream.on('data', (c) => parts.push(c));
+    stream.on('end', () => resolve(Buffer.concat(parts).toString('utf8')));
+    stream.on('error', reject);
+  });
+}
+
+main(process.argv.slice(2)).then(
+  (code) => {
+    process.exitCode = typeof code === 'number' ? code : 0;
+  },
+  (e) => {
+    err(`${e instanceof CliError || e.code?.startsWith?.('ERR_PARSE_ARGS') ? '' : '오류: '}${e.message}\n`);
+    process.exitCode = 2;
+  },
+);

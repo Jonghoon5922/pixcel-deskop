@@ -1,6 +1,6 @@
 # 픽셀 데스크탑 (Pixel Desktop)
 
-LLM을 골라 쓰는 개인용 데스크톱 에이전트다. 이미 실행 중인 모델(vLLM, Ollama 등)이나 업체 API(OpenAI 호환 API, Claude API)를 등록하면, 사용자가 연 폴더의 문서를 찾아 읽고, 승인을 받아 파일을 만들거나 고치고 명령을 실행한다. 쓰는 법은 [docs/guide.md](docs/guide.md)에, 설계는 [SPEC.md](SPEC.md)에 있다.
+LLM을 골라 쓰는 개인용 데스크톱 에이전트다. 이미 실행 중인 모델(vLLM, Ollama 등)이나 업체 API(OpenAI 호환 API, Claude API)를 등록하면, 사용자가 연 폴더의 문서를 찾아 읽고, 승인을 받아 파일을 만들거나 고치고 명령을 실행한다. 같은 엔진과 설정을 터미널에서 쓰는 CLI(`pixel`)도 들어 있다. 쓰는 법은 [docs/guide.md](docs/guide.md)에, 설계는 [SPEC.md](SPEC.md)에 있다.
 
 쓰는 사람은 GitHub Releases의 설치 파일(`PixelDesktop-Setup-<버전>.exe`)로 설치한다([가이드의 설치와 실행](docs/guide.md#설치와-실행)). 소스로 실행하려면 Node.js 22.13 이상과 Git이 필요하다.
 
@@ -12,6 +12,8 @@ npm start        # 앱 실행
 npm test         # 핵심부 테스트
 node tests/app-check.mjs [화면을 저장할 폴더]   # 실제 앱을 가짜 LLM 서버로 점검
 node tests/migrate-check.mjs                    # 예전 판 키(safeStorage)를 DPAPI 형식으로 옮기는지 점검
+node tests/cli-check.mjs                        # CLI(pixel)를 가짜 LLM 서버로 점검
+npx electron tests/live-cli-check.mjs           # 앱에 등록한 실제 LLM으로 CLI 점검(설정은 읽기만 한다)
 npx electron tests/live-check.mjs [시나리오]    # 앱에 등록한 실제 LLM으로 점검(설정은 읽기만 한다)
 ```
 
@@ -224,12 +226,36 @@ PixelCrew는 훅으로 상태(일하는 중, 승인 대기, 끝남)와 도구 �
 - 종료 코드 2는 막는다(표준 오류가 이유). JSON 출력의 `decision: "block"`, `continue: false`, `hookSpecificOutput.permissionDecision`(`allow`·`deny`·`ask`), `updatedInput`, `additionalContext`를 읽는다.
 - `transcript_path`는 Claude Code의 기록 형식(JSONL)이 아니라 픽셀 데스크탑의 대화 JSON이다(`title`, `model`, `usage`, `context`, `updated`, `messages`). 대화가 진행되는 동안 계속 갱신된다.
 
+## CLI (pixel)
+
+데스크탑과 같은 엔진(`src/core`), 같은 데이터 폴더(`%APPDATA%\PixelDesktop`)를 쓰는 터미널 프로그램이다(`src/cli/pixel.js`). LLM 연결, MCP 서버, 지침·기억, 스킬, 하위 에이전트, 훅을 데스크탑에서 설정한 그대로 쓰고, 대화 기록도 같은 곳에 남는다. CLI에서 나눈 대화는 데스크탑 목록에도 나온다.
+
+```text
+pixel                          대화형(Node.js 22 이상 필요)
+pixel -p "질문"                답만 출력하고 끝낸다. 표준 입력으로 질문을 줘도 된다
+pixel -c / -r <ID 앞부분>      이 폴더의 마지막 대화 / 그 대화를 이어 간다
+pixel -m <연결 이름|모델명>     다른 연결로 답한다
+pixel list [--json]            대화 목록
+pixel --output-format json     -p 결과를 JSON 하나로({session_id, status, text, usage, error})
+pixel --input-format stream-json --output-format stream-json
+                               다른 프로그램이 띄워 JSON 줄로 주고받는다
+```
+
+- 작업 폴더는 지금 폴더다(`--cwd`로 바꾸고, `--no-folder`면 폴더 없이). 이어서 하면 그 대화의 폴더를 쓴다.
+- 승인: 대화형에서는 터미널에서 묻는다(`[y]` 한 번, `[a]` 이번 실행 동안 항상, `[n]` 거부). `-p`에서는 승인이 필요한 도구를 실행하지 않고 표준 오류로 알린다. `--yes`를 주면 묻지 않고 실행한다. CLI의 "항상 허용"은 설정에 저장하지 않는다.
+- 같은 대화를 데스크탑과 CLI에서 동시에 답하지 않도록, 답하는 동안 `conversations\<ID>.lock`(pid, 앱)을 둔다. 잠근 프로그램이 죽었으면 잠금을 무시한다. 데스크탑은 목록을 볼 때 바뀐 대화 파일만 다시 읽고, CLI가 이어 쓴 대화를 열면 다시 읽는다.
+- 훅에는 `app: "pixel-cli"`와 환경 변수 `PIXEL_CLI=1`이 더해진다.
+- stream-json 입력: `{"type":"user","text":"..."}`, `{"type":"approval","id":"...","answer":"once|always|deny"}`, `{"type":"interrupt"}`. 출력: 처음에 `init`(버전, 연결, 모델, 폴더), 이후 실행기의 이벤트(`delta`, `message`, `tool-start`, `tool-end`, `sub-step`, `context`, `skill`)와 `approval`, `approval-end`, `end`, `error`를 한 줄에 하나씩 보내고, 줄마다 `session_id`를 붙인다. 표준 입력이 닫히면 하던 답을 마치고 끝낸다.
+- 설치본: 앱이 켜질 때 `%APPDATA%\PixelDesktop\bin\pixel.cmd`를 지금 실행 파일 위치로 다시 쓴다. **도구와 훅** 창의 "터미널에서 pixel 명령 쓰기"를 켜야 그 폴더를 사용자 PATH에 넣는다(`src/core/userpath.js`, 레지스트리 값의 `%변수%`와 종류를 그대로 지킨다). `pixel.cmd`는 PC에 Node.js 22 이상이 있으면 그것으로, 없으면 `PixelDesktop.exe`의 Node 모드(`ELECTRON_RUN_AS_NODE`)로 실행한다. 앱 실행 파일은 콘솔 프로그램이 아니라서 키보드 입력을 받지 못하므로, Node가 없으면 `-p`와 stream-json만 쓸 수 있고 대화형은 안내 후 끝낸다. 일반 Node가 앱 파일을 읽을 수 있도록 설치본은 asar로 묶지 않는다.
+- 키: CLI는 DPAPI 형식만 푼다. 예전 판 키는 데스크탑을 한 번 켜면 옮겨진다.
+
 ## 구조
 
 | 위치 | 역할 |
 |---|---|
-| `src/core/` | LLM 연결(`llm.js` OpenAI 호환, `anthropic.js` Claude API), 실행기, 내장 도구, 문서 추출. Electron을 쓰지 않는다 |
-| `src/main/` | 창, 저장, API 키 암호화, 화면과의 통신 |
+| `src/core/` | LLM 연결(`llm.js` OpenAI 호환, `anthropic.js` Claude API), 실행기, 내장 도구, 문서 추출, 저장(`store.js`), 데스크탑과 CLI가 함께 쓰는 실행 환경(`workspace.js`), 비밀 값 암호화(`secret.js`). Electron을 쓰지 않는다 |
+| `src/main/` | 창, 화면과의 통신, 승인 창, 예전 키 옮기기, 업데이트 |
+| `src/cli/` | 터미널 프로그램 `pixel` |
 | `src/ui/` | 채팅 화면. `crew-art.js`와 글꼴은 PixelCrew에서 복사했다 |
 
 - 설정과 대화는 `%APPDATA%\PixelDesktop`에 저장한다. API 키는 암호화하지만 대화는 암호화하지 않는다.

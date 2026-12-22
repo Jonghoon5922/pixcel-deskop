@@ -37,6 +37,8 @@ contextBridge.exposeInMainWorld('pixel', {
   hookState: call('hook-state'),
   hookSave: call('hook-save'),
   updateState: call('update-state'),
+  cliState: call('cli-state'),
+  cliPath: call('cli-path'),
   updateInstall: call('update-install'),
   onAgent: (fn) => ipcRenderer.on('agent', (_e, data) => fn(data)),
   onMcp: (fn) => ipcRenderer.on('mcp', (_e, data) => fn(data)),

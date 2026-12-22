@@ -65,6 +65,10 @@
         "repo": "pixcel-deskop",
         "releaseType": "release"
       }
-    ]
+    ],
+    "asar": false
+  },
+  "bin": {
+    "pixel": "src/cli/pixel.js"
   }
 }

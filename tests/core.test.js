@@ -18,6 +18,7 @@ import { McpServer, parseConfig, resultText, toolset, commandLine } from '../src
 import { parseHooks, runHooks } from '../src/core/hooks.js';
 import { loadInstructions, Memory } from '../src/core/context.js';
 import { protect, unprotect, isDpapi, dpapiAvailable } from '../src/core/secret.js';
+import { userPath, shimText } from '../src/core/userpath.js';
 import { parseSkill, scanSkills, scanAgents, skillBody, skillFile, slashOf } from '../src/core/skills.js';
 
 let base;
@@ -1039,4 +1040,40 @@ test('비밀 값을 DPAPI 로 암호화하고 다시 푼다', { skip: !dpapiAvai
   assert.equal(viaPs(`const m = await import('${url}'); console.log(await m.unprotect('${oneLine}'))`), 'ffi-값');
   const fromPs = viaPs(`const m = await import('${url}'); console.log(await m.protect('ps-값'))`);
   assert.equal(await unprotect(fromPs), 'ps-값');
+});
+
+test('사용자 PATH 에 폴더를 넣고 빼도 %변수%와 값 종류를 지킨다', { skip: process.platform !== 'win32' }, async () => {
+  const { execFileSync } = await import('node:child_process');
+  const key = 'Software\\PixelDesktopTest';
+  // reg.exe 는 콘솔 코드 페이지(한국어 Windows 는 CP949)로 출력한다
+  const reg = (...a) => new TextDecoder(process.env.PIXEL_REG_CP || 'euc-kr').decode(execFileSync('reg', a));
+  reg('add', `HKCU\\${key}`, '/v', 'Path', '/t', 'REG_EXPAND_SZ', '/d', '%USERPROFILE%\\bin;C:\\a', '/f');
+  try {
+    const dir = 'C:\\Users\\테스트\\AppData\\Roaming\\PixelDesktop\\bin';
+    assert.equal(await userPath('check', dir, { key }), false);
+    assert.equal(await userPath('add', dir, { key }), false);
+    assert.equal(await userPath('add', `${dir}\\`, { key }), true, '같은 폴더를 두 번 넣지 않는다');
+    let q = reg('query', `HKCU\\${key}`, '/v', 'Path');
+    assert.match(q, /REG_EXPAND_SZ/);
+    assert.ok(q.includes(`%USERPROFILE%\\bin;C:\\a;${dir}`), q);
+    assert.equal(await userPath('remove', dir, { key }), true);
+    q = reg('query', `HKCU\\${key}`, '/v', 'Path');
+    assert.ok(q.trim().endsWith('%USERPROFILE%\\bin;C:\\a'), q);
+  } finally {
+    reg('delete', `HKCU\\${key}`, '/f');
+  }
+});
+
+test('pixel.cmd 는 Node 가 있으면 Node 로, 없으면 앱 실행 파일로 CLI 를 실행한다', { skip: process.platform !== 'win32' }, async () => {
+  const { execFileSync } = await import('node:child_process');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'pixel-shim-'));
+  const script = path.join(dir, 'echo.js');
+  await fs.writeFile(script, 'console.log(JSON.stringify({ args: process.argv.slice(2), app: process.env.ELECTRON_RUN_AS_NODE || "" }))');
+  const shim = path.join(dir, 'pixel.cmd');
+  await fs.writeFile(shim, shimText({ exe: process.execPath, script }));
+  const run = (envPath) => JSON.parse(execFileSync('cmd.exe', ['/d', '/c', shim, 'a', 'b c'], { encoding: 'utf8', env: { ...process.env, PATH: envPath } }));
+  const sys = `${process.env.SystemRoot}\\System32`;
+  assert.deepEqual(run(`${path.dirname(process.execPath)};${sys}`), { args: ['a', 'b c'], app: '' });
+  assert.deepEqual(run(sys), { args: ['a', 'b c'], app: '1' }, 'Node 가 없으면 앱 실행 파일의 Node 모드');
+  await fs.rm(dir, { recursive: true, force: true });
 });

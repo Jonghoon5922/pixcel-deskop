@@ -941,6 +941,32 @@ function renderHooks(h, keepText) {
     box.append(row);
   }
 }
+// ---------- 터미널 명령(pixel) ----------
+
+function cliResult(text, kind = '') {
+  $('cli-result').hidden = !text;
+  $('cli-result').className = `result ${kind}`;
+  $('cli-result').textContent = text;
+}
+function renderCli(c) {
+  $('cli-shim').textContent = c.shim;
+  $('cli-path').checked = c.onPath;
+  $('cli-path').disabled = !c.supported;
+}
+$('cli-path').onchange = async () => {
+  const on = $('cli-path').checked;
+  $('cli-path').disabled = true;
+  try {
+    renderCli(await ask('cliPath', on));
+    cliResult(on ? '추가했습니다. 새로 연 터미널에서 pixel 을 입력해 보세요.' : 'PATH에서 뺐습니다.', 'ok');
+  } catch (e) {
+    $('cli-path').checked = !on;
+    cliResult(e.message, 'bad');
+  } finally {
+    $('cli-path').disabled = false;
+  }
+};
+
 function hookResult(text, kind = '') {
   $('hook-result').hidden = !text;
   $('hook-result').className = `result ${kind}`;
@@ -1105,6 +1131,8 @@ $('tools').onclick = async () => {
   renderMcp(await ask('mcpState'));
   hookResult('');
   renderHooks(await ask('hookState'));
+  cliResult('');
+  renderCli(await ask('cliState'));
   mcpPreview('');
   $('mcp-add').hidden = true;
   mcpDlg.showModal();

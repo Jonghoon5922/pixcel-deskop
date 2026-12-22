@@ -248,6 +248,12 @@ try {
   const hooksJson = { hooks: { SessionStart: all('log'), UserPromptSubmit: all('guard'), PreToolUse: [{ matcher: 'mcp__.*', hooks: [{ type: 'command', command: hookCmd('log') }] }], PostToolUse: all('log'), PostToolUseFailure: all('log'), Notification: all('log'), Stop: all('log') } };
   await click('#tools');
   await until(`document.getElementById('mcp-dlg').open`, '도구와 훅 창');
+  // 터미널 명령: 앱을 켜면 pixel.cmd 를 만든다. 체크박스는 실제 사용자 PATH 를 고치므로 누르지 않는다
+  if (process.platform === 'win32') {
+    await until(`document.getElementById('cli-shim').textContent.endsWith('pixel.cmd')`, '터미널 명령 파일 경로');
+    const shim = await fs.readFile(path.join(data, 'bin', 'pixel.cmd'), 'utf8');
+    assert.match(shim, /src[\\/]cli[\\/]pixel\.js/);
+  }
   await type('hook-text', '{"hooks":{"PreTooluse":[]}}');
   await click('#hook-save');
   await until(`document.getElementById('hook-result').textContent.includes('지원하지 않는 이벤트')`, '잘못된 훅 설정 알림');

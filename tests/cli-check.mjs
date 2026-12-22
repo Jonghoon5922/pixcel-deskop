@@ -1,0 +1,171 @@
+// CLI(pixel)를 가짜 LLM 서버로 처음부터 끝까지 점검한다: node tests/cli-check.mjs
+// 포장된 앱으로 점검: PIXEL_APP_EXE=dist/win-unpacked/PixelDesktop.exe node tests/cli-check.mjs (앱 실행 파일의 Node 모드로 실행)
+// 임시 폴더만 쓰므로 실제 설정과 대화는 건드리지 않는다.
+import { spawn } from 'node:child_process';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import readline from 'node:readline';
+import { fakeLlm } from './fake-llm.js';
+import { dpapiAvailable, protect } from '../src/core/secret.js';
+
+const APP = process.env.PIXEL_APP_EXE ? path.resolve(process.env.PIXEL_APP_EXE) : null;
+const CLI = APP ? path.join(path.dirname(APP), 'resources', 'app', 'src', 'cli', 'pixel.js') : path.join(import.meta.dirname, '..', 'src', 'cli', 'pixel.js');
+const RUNNER = APP || process.execPath;
+const data = await fs.mkdtemp(path.join(os.tmpdir(), 'pixel-cli-data-'));
+const work = await fs.mkdtemp(path.join(os.tmpdir(), 'pixel-cli-work-'));
+await fs.writeFile(path.join(work, '메모.txt'), '회의는 3시입니다.\n');
+
+const llm = await fakeLlm((b) => {
+  const last = b.messages.at(-1);
+  const users = b.messages.filter((m) => m.role === 'user');
+  const q = users.at(-1).content;
+  if (last.role === 'tool') return { text: `도구 결과를 봤습니다: ${String(last.content).slice(0, 40)}` };
+  if (q.includes('기록')) return { text: `질문 ${users.length}개를 받았습니다.` };
+  if (q.includes('메모')) return { calls: [['read_document', { path: '메모.txt' }]] };
+  if (q.includes('쓰기')) return { calls: [['write_file', { path: '결과.txt', content: '완료' }]] };
+  return { reasoning: '인사한다.', text: '안녕하세요, 픽셀입니다.' };
+});
+
+const keyEnc = dpapiAvailable() ? await protect('sk-cli-secret') : undefined;
+await fs.writeFile(
+  path.join(data, 'settings.json'),
+  JSON.stringify({
+    profiles: [
+      { id: 'p1', name: '가짜', baseUrl: `${llm.url}/v1`, model: 'qwen-test', kind: 'openai', contextTokens: 32768, caps: null, keyEnc },
+      { id: 'p2', name: '둘째', baseUrl: `${llm.url}/v1`, model: 'other-model', kind: 'openai', contextTokens: 32768, caps: null },
+    ],
+    activeProfile: 'p1',
+    mcp: [],
+    builtin: {},
+  }),
+);
+// 훅이 CLI 에서 온 것인지 알 수 있는지 본다
+const hookOut = path.join(work, 'hook.jsonl');
+const hookScript = path.join(data, 'hook.js');
+await fs.writeFile(hookScript, `let s='';process.stdin.on('data',d=>s+=d).on('end',()=>require('fs').appendFileSync(${JSON.stringify(hookOut)}, JSON.stringify({...JSON.parse(s), env: process.env.PIXEL_CLI})+'\\n'))`);
+await fs.writeFile(path.join(data, 'hooks.json'), JSON.stringify({ hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: `node "${hookScript}"` }] }] } }));
+
+const env = { ...process.env, PIXEL_DESKTOP_DATA: data, NO_COLOR: '1', ...(APP ? { ELECTRON_RUN_AS_NODE: '1' } : {}) };
+function run(args, { input } = {}) {
+  return new Promise((resolve) => {
+    const p = spawn(RUNNER, [CLI, ...args], { cwd: work, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    p.stdout.on('data', (d) => { stdout += d; });
+    p.stderr.on('data', (d) => { stderr += d; });
+    p.stdin.end(input ?? '');
+    p.on('close', (code) => resolve({ code, stdout, stderr }));
+  });
+}
+
+try {
+  // 1. 한 번 묻기
+  let r = await run(['-p', '안녕']);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout.trim(), '안녕하세요, 픽셀입니다.', '-p 는 답만 출력한다(생각 과정은 빼고)');
+  if (keyEnc) assert.equal(llm.requests.at(-1).auth, 'Bearer sk-cli-secret', 'DPAPI 로 저장한 키를 풀어 쓴다');
+  const hook = JSON.parse((await fs.readFile(hookOut, 'utf8')).trim().split('\n').at(-1));
+  assert.equal(hook.app, 'pixel-cli');
+  assert.equal(hook.env, '1');
+  assert.equal(path.resolve(hook.cwd), path.resolve(work), '지금 폴더가 작업 폴더다');
+
+  // 2. 읽기 도구는 묻지 않고 쓴다, json 출력
+  r = await run(['-p', '메모 요약', '--output-format', 'json']);
+  const j = JSON.parse(r.stdout);
+  assert.equal(j.status, 'done');
+  assert.match(j.text, /회의는 3시/);
+
+  // 3. 승인이 필요한 도구: 그냥은 거부, --yes 면 실행
+  r = await run(['-p', '파일 쓰기']);
+  assert.match(r.stderr, /승인이 필요한 도구를 실행하지 않았습니다/);
+  await assert.rejects(fs.stat(path.join(work, '결과.txt')));
+  r = await run(['-p', '파일 쓰기', '--yes']);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(await fs.readFile(path.join(work, '결과.txt'), 'utf8'), '완료');
+
+  // 4. 목록과 이어서 하기(ID 앞부분, -c)
+  r = await run(['list', '--json']);
+  const list = JSON.parse(r.stdout);
+  assert.equal(list.length, 4);
+  assert.ok(list.every((c) => path.resolve(c.folder) === path.resolve(work)));
+  const first = list.find((c) => c.title === '안녕');
+  r = await run(['-p', '기록 확인', '-r', first.id.slice(0, 8)]);
+  assert.equal(r.stdout.trim(), '질문 2개를 받았습니다.', '--resume 은 앞 대화를 이어 간다');
+  r = await run(['-p', '기록 확인', '-c']);
+  assert.equal(r.stdout.trim(), '질문 3개를 받았습니다.', '-c 는 이 폴더의 마지막 대화(방금 이어 간 대화)를 이어 간다');
+  r = await run(['-p', '기록 확인', '-r', 'zzzz']);
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /대화를 찾을 수 없습니다/);
+
+  // 5. 다른 연결 고르기
+  r = await run(['-p', '안녕', '-m', 'other-model']);
+  assert.equal(llm.requests.at(-1).body.model, 'other-model');
+  r = await run(['-p', '안녕', '-m', '없는것']);
+  assert.match(r.stderr, /연결이 없습니다/);
+
+  // 6. 다른 곳에서 답하는 중인 대화는 잠겨 있다
+  const lockFile = path.join(data, 'conversations', `${first.id}.lock`);
+  await fs.writeFile(lockFile, JSON.stringify({ pid: process.pid, app: 'pixel-desktop', at: Date.now() }));
+  r = await run(['-p', '기록 확인', '-r', first.id]);
+  assert.match(r.stderr, /픽셀 데스크탑에서 이 대화의 답변을 작성하고 있습니다/);
+  await fs.rm(lockFile);
+  // 죽은 프로그램이 남긴 잠금은 무시한다
+  await fs.writeFile(lockFile, JSON.stringify({ pid: 999999, app: 'pixel-desktop', at: Date.now() }));
+  r = await run(['-p', '기록 확인', '-r', first.id]);
+  assert.equal(r.code, 0, r.stderr);
+  await assert.rejects(fs.stat(lockFile), '끝나면 잠금을 푼다');
+
+  // 7. stream-json: 다른 프로그램이 띄워 JSON 줄로 주고받는다(승인 포함)
+  await fs.rm(path.join(work, '결과.txt'));
+  const p = spawn(RUNNER, [CLI, '--input-format', 'stream-json', '--output-format', 'stream-json'], { cwd: work, env, stdio: ['pipe', 'pipe', 'pipe'] });
+  const events = [];
+  const lines = readline.createInterface({ input: p.stdout });
+  // n 번째(1부터)로 조건에 맞는 이벤트를 기다린다
+  const waiters = [];
+  const waitFor = (pred, n = 1) =>
+    new Promise((resolve) => {
+      const check = () => {
+        const hits = events.filter(pred);
+        if (hits.length < n) return false;
+        resolve(hits[n - 1]);
+        return true;
+      };
+      if (!check()) waiters.push(check);
+    });
+  lines.on('line', (l) => {
+    events.push(JSON.parse(l));
+    for (const w of [...waiters]) if (w()) waiters.splice(waiters.indexOf(w), 1);
+  });
+  const init = await waitFor((e) => e.type === 'init');
+  assert.equal(init.model, 'qwen-test');
+  p.stdin.write(`${JSON.stringify({ type: 'user', text: '안녕' })}\n`);
+  let end = await waitFor((e) => e.type === 'end');
+  assert.equal(end.status, 'done');
+  assert.ok(events.some((e) => e.type === 'delta' && e.text));
+  p.stdin.write(`${JSON.stringify({ type: 'user', text: '파일 쓰기' })}\n`);
+  const ap = await waitFor((e) => e.type === 'approval');
+  assert.equal(ap.tool, 'write_file');
+  assert.equal(ap.session_id, init.session_id);
+  p.stdin.write(`${JSON.stringify({ type: 'approval', id: ap.id, answer: 'once' })}\n`);
+  end = await waitFor((e) => e.type === 'end', 2);
+  assert.equal(end.status, 'done');
+  assert.equal(await fs.readFile(path.join(work, '결과.txt'), 'utf8'), '완료');
+  p.stdin.end();
+  assert.equal(await new Promise((r2) => p.on('close', r2)), 0);
+  const saved = JSON.parse(await fs.readFile(path.join(data, 'conversations', `${init.session_id}.json`), 'utf8'));
+  assert.equal(saved.messages.filter((m) => m.role === 'user').length, 2, '대화를 데스크탑과 같은 곳에 저장한다');
+
+  // 8. 대화형: 표준 입력으로 줄을 넣는다
+  r = await run([], { input: '안녕\n/model\n/exit\n' });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /안녕하세요, 픽셀입니다/);
+  assert.match(r.stdout, /● 가짜 \(qwen-test\)/);
+
+  console.log('CLI 점검 통과');
+} finally {
+  llm.close?.();
+  await fs.rm(data, { recursive: true, force: true }).catch(() => {});
+  await fs.rm(work, { recursive: true, force: true }).catch(() => {});
+}

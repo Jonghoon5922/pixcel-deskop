@@ -129,6 +129,12 @@
       <button type="button" id="mcp-add" class="btn primary" hidden>등록하고 실행</button>
     </div>
 
+    <h3 class="sub">터미널 명령 (pixel)</h3>
+    <p class="note">같은 연결, 도구, 스킬, 대화 기록을 터미널에서 씁니다. <code>pixel</code>로 대화하고, <code>pixel -p "질문"</code>으로 한 번만 묻고, <code>pixel -c</code>로 이 폴더의 마지막 대화를 이어 갑니다. 대화형으로 쓰려면 Node.js 22 이상이 필요합니다.</p>
+    <label class="check"><input type="checkbox" id="cli-path"> <span>터미널에서 <code>pixel</code> 명령 쓰기(사용자 PATH에 추가)</span></label>
+    <p class="note">명령 파일: <code id="cli-shim"></code></p>
+    <div id="cli-result" class="result" role="status" hidden></div>
+
     <h3 class="sub">훅</h3>
     <p class="note">정해진 때에 명령을 실행합니다. 형식은 Claude Code 훅과 같아서, Claude Code용 훅 스크립트(예: PixelCrew)를 그대로 쓸 수 있습니다. 명령은 표준 입력으로 이벤트 JSON을 받고, 종료 코드 2로 끝나면 그 동작을 막습니다.</p>
     <p class="note">이벤트: <span id="hook-events"></span><br>설정 파일: <code id="hook-file"></code></p>

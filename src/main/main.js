@@ -1,19 +1,17 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, net, safeStorage, shell } from 'electron';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { Store } from './store.js';
-import { findProfile, isLoopback, normalizeBaseUrl, probe } from '../core/llm.js';
-import { runAgent } from '../core/agent.js';
-import { createClient, normalizeAnthropicUrl } from '../core/anthropic.js';
+import { isLoopback, normalizeBaseUrl, probe } from '../core/llm.js';
+import { normalizeAnthropicUrl } from '../core/anthropic.js';
 import { dpapiAvailable, isDpapi, protect, unprotect } from '../core/secret.js';
-import { McpServer, McpError, commandLine, parseConfig, toolset } from '../core/mcp.js';
-import { EVENTS, HookConfigError, parseHooks, runHooks } from '../core/hooks.js';
+import { commandLine, parseConfig } from '../core/mcp.js';
+import { EVENTS, HookConfigError, parseHooks } from '../core/hooks.js';
 import { CHOICES, modeOf } from '../core/tools.js';
-import { loadInstructions, Memory, MemoryError, INSTRUCTION_FILES } from '../core/context.js';
-import { scanSkills, scanAgents, skillBody, slashOf } from '../core/skills.js';
+import { loadInstructions, MemoryError, INSTRUCTION_FILES } from '../core/context.js';
+import { Workspace } from '../core/workspace.js';
+import { shimText, userPath } from '../core/userpath.js';
 import { installUpdate, startUpdates, updateStatus } from './updater.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -29,7 +27,8 @@ let store;
 let memory;
 const chats = new Map(); // 열어 본 대화. 실행 중인 대화와 화면이 같은 객체를 쓴다
 const running = new Map(); // 대화 ID → AbortController
-const servers = new Map(); // MCP 설정 ID → McpServer
+let servers; // MCP 설정 ID → McpServer (ws.servers)
+let ws; // 데스크탑과 CLI 가 함께 쓰는 실행 환경
 const approvals = new Map(); // 도구 호출 ID → { chat, info, done }
 const sessions = new Set(); // 이번에 실행한 뒤로 SessionStart 를 보낸 대화
 const hookLog = []; // 최근 훅 실행 기록
@@ -99,14 +98,7 @@ async function migrateSecrets() {
   }
 }
 
-async function decryptKey(p) {
-  if (!p?.keyEnc) return '';
-  try {
-    return await unseal(p.keyEnc, (v) => { p.keyEnc = v; });
-  } catch {
-    throw new Error('저장된 API 키를 풀 수 없습니다. 설정에서 키를 다시 넣어 주세요.');
-  }
-}
+const decryptKey = (p) => ws.decryptKey(p);
 
 /** 입력한 키가 없으면 저장된 키를 쓴다. 단, 서버가 바뀌면 다른 곳으로 키가 나가지 않도록 쓰지 않는다 */
 async function keyFor(draft) {
@@ -119,49 +111,21 @@ async function keyFor(draft) {
 
 // 시스템 프록시와 윈도 인증서 저장소를 따르도록 Chromium 의 네트워크를 쓴다
 const chromiumFetch = (url, init) => net.fetch(url, { ...init, credentials: 'omit', cache: 'no-store' });
-const clientFor = (p, apiKey, idleMs) => createClient({ kind: p.kind, baseUrl: p.baseUrl, model: p.model, apiKey, fetch: chromiumFetch, idleMs });
+const clientFor = (p, apiKey, idleMs) => ws.clientFor(p, apiKey, idleMs);
 
 // ---------- MCP ----------
 
-const mcpConfigs = () => store.settings.mcp;
+const mcpConfigs = () => ws.mcpConfigs();
 
 /** 환경 변수에는 토큰이 들어가는 경우가 많아 키와 같이 암호화해 둔다 */
 async function encryptEnv(env) {
   if (!Object.keys(env).length) return undefined;
   return seal(JSON.stringify(env), '환경 변수가 있는 서버');
 }
-/** field: envEnc(환경 변수) 또는 headersEnc(원격 서버 헤더) */
-async function decryptEnv(c, field = 'envEnc') {
-  if (!c[field]) return {};
-  try {
-    return JSON.parse(await unseal(c[field], (v) => { c[field] = v; }));
-  } catch {
-    throw new McpError('저장된 환경 변수를 풀 수 없습니다. 이 서버를 지우고 다시 등록해 주세요.');
-  }
-}
-
 const mcpNotify = () => send('mcp', mcpState());
 
-async function startServer(c) {
-  let s = servers.get(c.id);
-  let env;
-  let headers;
-  try {
-    env = await decryptEnv(c);
-    headers = await decryptEnv(c, 'headersEnc');
-  } catch (e) {
-    s ||= new McpServer({ id: c.id, name: c.name, command: c.command, args: c.args, env: {} }, mcpNotify);
-    servers.set(c.id, s);
-    return s.set('error', e.message);
-  }
-  // 원격 서버는 LLM 연결과 같은 Chromium 네트워크(시스템 프록시·인증서)를 쓴다
-  const cfg = { id: c.id, name: c.name, command: c.command, args: c.args, env, url: c.url, transport: c.transport, headers, fetch: c.url ? chromiumFetch : undefined };
-  if (s) s.cfg = cfg;
-  else servers.set(c.id, (s = new McpServer(cfg, mcpNotify)));
-  s.start();
-}
-
-const policy = (id, tool) => mcpConfigs().find((c) => c.id === id)?.tools?.[tool] || 'ask';
+const startServer = (c) => ws.startServer(c);
+const policy = (id, tool) => ws.policy(id, tool);
 
 function mcpState() {
   return mcpConfigs().map((c) => {
@@ -208,24 +172,9 @@ const builtinState = () => Object.entries(CHOICES).map(([name, c]) => ({ name, t
 
 // ---------- 지침과 기억 ----------
 
-const userInstructionsFile = () => path.join(app.getPath('userData'), 'instructions.md');
-function userInstructions() {
-  try {
-    return fs.readFileSync(userInstructionsFile(), 'utf8');
-  } catch {
-    return '';
-  }
-}
-const memoryOn = () => modeOf('save_memory', store.settings.builtin) !== 'off';
-const clamp = (n, lo, hi) => Math.max(lo, Math.min(hi, Math.floor(n)));
-
-/** 대화 하나를 시작할 때 넣을 지침과 기억. 문맥이 짧은 모델은 적게 넣는다 */
-async function contextFor(chat, profile) {
-  const tokens = profile?.contextTokens || 32_768;
-  const ins = await loadInstructions({ root: chat.folder, userText: userInstructions(), maxChars: clamp(tokens * 0.15, 1500, 20_000) });
-  const mem = memoryOn() ? await memory.prompt(chat.folder, clamp(tokens * 0.08, 800, 6000)) : { text: '', count: 0 };
-  return { ins, mem };
-}
+const userInstructionsFile = () => ws.userInstructionsFile();
+const userInstructions = () => ws.userInstructions();
+const memoryOn = () => ws.memoryOn();
 
 async function contextState() {
   const folder = state().lastFolder;
@@ -244,31 +193,10 @@ async function contextState() {
 
 // ---------- 스킬 ----------
 
-const appSkillsDir = () => path.join(app.getPath('userData'), 'skills');
-
-/** 앞의 것이 우선한다: 앱의 스킬 → 열린 폴더의 스킬 → (켰으면) Claude Code 개인 스킬 */
-function skillDirs(folder) {
-  const dirs = [{ dir: appSkillsDir(), source: '앱' }];
-  if (folder) dirs.push({ dir: path.join(folder, '.claude', 'skills'), source: '폴더' }, { dir: path.join(folder, '.agents', 'skills'), source: '폴더' });
-  if (store.settings.claudeSkills) dirs.push({ dir: path.join(os.homedir(), '.claude', 'skills'), source: 'Claude Code' });
-  return dirs;
-}
-const skillsFor = (folder) => scanSkills(skillDirs(folder), { off: store.settings.skillsOff });
-
-async function modelFor(name) {
-  const p = findProfile(store.settings.profiles, name);
-  if (!p) return null;
-  return { client: clientFor(p, await decryptKey(p)), caps: p.caps || {}, contextTokens: p.contextTokens, name: p.name };
-}
-
-// 하위 에이전트 종류: 앱의 agents 폴더와 열린 폴더의 .claude/agents (Claude Code 개인 스킬을 켰으면 ~/.claude/agents 도)
-const appAgentsDir = () => path.join(app.getPath('userData'), 'agents');
-function agentsFor(folder) {
-  const dirs = [{ dir: appAgentsDir(), source: '앱' }];
-  if (folder) dirs.push({ dir: path.join(folder, '.claude', 'agents'), source: '폴더' });
-  if (store.settings.claudeSkills) dirs.push({ dir: path.join(os.homedir(), '.claude', 'agents'), source: 'Claude Code' });
-  return scanAgents(dirs);
-}
+const appSkillsDir = () => ws.appSkillsDir();
+const appAgentsDir = () => ws.appAgentsDir();
+const skillsFor = (folder) => ws.skillsFor(folder);
+const agentsFor = (folder) => ws.agentsFor(folder);
 
 async function skillState() {
   const folder = state().lastFolder;
@@ -284,44 +212,9 @@ async function skillState() {
 
 // ---------- 훅 ----------
 
-const hooksFile = () => path.join(app.getPath('userData'), 'hooks.json');
-let hookCache = { mtime: -1, config: {}, error: '' };
-
-/** 다른 프로그램(PixelCrew 등)이 파일을 고쳐도 바로 반영되도록 바뀌었을 때만 다시 읽는다 */
-function hookConfig() {
-  let mtime = 0;
-  try {
-    mtime = fs.statSync(hooksFile()).mtimeMs;
-  } catch { /* 파일이 없으면 훅이 없다 */ }
-  if (mtime !== hookCache.mtime) {
-    try {
-      hookCache = { mtime, config: mtime ? parseHooks(fs.readFileSync(hooksFile(), 'utf8')) : {}, error: '' };
-    } catch (e) {
-      hookCache = { mtime, config: {}, error: `hooks.json을 읽지 못해 훅을 실행하지 않습니다: ${e.message}` };
-    }
-  }
-  return hookCache;
-}
-
-/** 대화 하나에 대한 훅 실행기. 넘기는 값은 Claude Code 훅 입력과 같은 이름을 쓴다 */
-function hooksFor(chat, profile) {
-  const cwd = chat.folder && fs.existsSync(chat.folder) ? chat.folder : os.homedir();
-  return (event, payload = {}, target) => {
-    const { config } = hookConfig();
-    if (!config[event]?.length) return Promise.resolve({ block: null, decision: null, context: [], updatedInput: null, stop: null, runs: [] });
-    const base = { session_id: chat.id, transcript_path: store.file(chat.id), cwd, permission_mode: 'default', app: 'pixel-desktop', model: profile?.model || '', ts: Date.now() };
-    return runHooks(config, event, { ...base, ...payload }, {
-      target,
-      cwd,
-      env: { PIXEL_DESKTOP: '1', CLAUDE_PROJECT_DIR: cwd },
-      log: (run) => {
-        hookLog.unshift(run);
-        hookLog.length = Math.min(hookLog.length, 50);
-        send('hooks', hookState());
-      },
-    });
-  };
-}
+const hooksFile = () => ws.hooksFile();
+const hookConfig = () => ws.hookConfig();
+const hooksFor = (chat, profile) => ws.hooksFor(chat, profile);
 
 function hookState() {
   const { config, error } = hookConfig();
@@ -335,7 +228,8 @@ function hookState() {
 // ---------- 대화 ----------
 
 function getChat(id) {
-  if (!chats.has(id)) {
+  // CLI 가 이어서 쓴 대화는 다시 읽는다(이 앱에서 답하는 중인 대화는 메모리의 것이 최신이다)
+  if (!chats.has(id) || (!running.has(id) && store.changed(id))) {
     const c = store.load(id);
     if (!c) throw new Error('대화를 찾을 수 없습니다.');
     chats.set(id, c);
@@ -367,77 +261,44 @@ function state() {
 async function runChat(chat, profile, isNew) {
   const ctl = new AbortController();
   running.set(chat.id, ctl);
+  const alive = () => chats.get(chat.id) === chat; // 실행 중에 지운 대화를 되살리지 않는다
   const emit = (e) => {
-    if (chats.get(chat.id) !== chat) return; // 실행 중에 지운 대화를 되살리지 않는다
+    if (!alive()) return;
     if (e.type === 'message' || e.type === 'tool-end') store.save(chat);
     send('agent', { chat: chat.id, ...e });
   };
-  const hook = hooksFor(chat, profile);
-  let end;
-  try {
-    const prompt = chat.messages.at(-1);
-    const context = [];
-    if (!sessions.has(chat.id)) {
-      sessions.add(chat.id);
-      const r = await hook('SessionStart', { source: isNew ? 'startup' : 'resume' }, isNew ? 'startup' : 'resume');
-      context.push(...r.context);
-    }
-    const sub = await hook('UserPromptSubmit', { prompt: prompt.content });
-    context.push(...sub.context);
-    if (context.length) prompt._context = context.join('\n\n');
-    if (sub.block || sub.stop) {
-      prompt._blocked = sub.block || sub.stop;
-      throw Object.assign(new Error(`훅이 이 요청을 막았습니다: ${prompt._blocked}`), { kind: 'hook' });
-    }
-    const { ins, mem } = await contextFor(chat, profile);
-    if (ins.files.length || mem.count || ins.notes.length) emit({ type: 'context', files: ins.files.map((f) => f.label), memories: mem.count, notes: ins.notes, cut: ins.cut });
-    const skills = await skillsFor(chat.folder);
-    // "/이름 할 일" 로 사용자가 고른 스킬은 그 질문에 붙여 둔다. 이어지는 대화에서도 같은 안내를 보게 된다
-    const slash = slashOf(prompt.content);
-    const picked = slash && skills.find((x) => x.name === slash.name && x.enabled && x.user);
-    if (picked && !prompt._skill) {
-      prompt._skill = picked.name;
-      prompt._skillText = await skillBody(picked, slash.args);
-      emit({ type: 'skill', name: picked.name });
-    }
-    const r = await runAgent({
-      client: clientFor(profile, await decryptKey(profile)),
-      caps: profile.caps || {},
-      history: chat.messages,
-      root: chat.folder,
-      contextTokens: profile.contextTokens,
-      signal: ctl.signal,
-      on: emit,
-      external: toolset([...servers.values()].filter((s) => mcpConfigs().some((c) => c.id === s.cfg.id && c.enabled)), policy),
-      approve: (info, signal) => {
-        hook('Notification', { message: `픽셀이 도구 실행 승인을 기다립니다: ${info.label}`, notification_type: 'permission_prompt' }, 'permission_prompt');
-        return askApproval(chat, info, signal);
-      },
-      hook,
-      modes: store.settings.builtin,
-      fetch: chromiumFetch,
-      instructions: ins.text,
-      memoryText: mem.text,
-      memory: memoryOn() ? memory : null,
-      skills,
-      agents: modeOf('run_agent', store.settings.builtin) === 'off' ? null : await agentsFor(chat.folder),
-      models: modelFor,
-      saveSub: (agentId, data) => {
-        if (chats.get(chat.id) === chat) store.saveSub(chat.id, agentId, data);
-      },
-    });
-    chat.usage = { input: (chat.usage?.input || 0) + r.usage.input, output: (chat.usage?.output || 0) + r.usage.output };
-    if (r.usage.last) chat.context = r.usage.last;
-    chat.model = profile.model;
-    end = { type: 'end', status: r.status, usage: chat.usage, reason: r.reason };
-  } catch (e) {
-    end = { type: 'end', status: 'error', error: e.message, kind: e.kind, blocked: chat.messages.at(-1)?._blocked };
-  }
+  const firstInSession = !sessions.has(chat.id);
+  sessions.add(chat.id);
+  const end = await ws.runTurn(chat, { profile, isNew, firstInSession, signal: ctl.signal, on: emit, approve: (info, signal) => askApproval(chat, info, signal), alive });
   running.delete(chat.id);
-  if (chats.get(chat.id) !== chat) return;
+  if (!alive()) return;
   chat.lastError = end.status === 'error' ? end.error : undefined;
   store.save(chat);
   emit(end);
+}
+
+// ---------- 터미널 명령(pixel) ----------
+// 앱을 켤 때마다 사용자 데이터 폴더의 bin\pixel.cmd 를 지금 실행 파일 위치로 다시 쓴다(업데이트로 경로가 바뀌어도 맞게).
+// PATH 에는 사용자가 켤 때만 넣는다.
+
+const cliDir = () => path.join(app.getPath('userData'), 'bin');
+const cliScript = () => path.join(app.getAppPath(), 'src', 'cli', 'pixel.js');
+
+function writeShim() {
+  if (process.platform !== 'win32') return;
+  try {
+    fs.mkdirSync(cliDir(), { recursive: true });
+    const text = shimText({ exe: process.execPath, script: cliScript() });
+    const file = path.join(cliDir(), 'pixel.cmd');
+    if (!fs.existsSync(file) || fs.readFileSync(file, 'utf8') !== text) fs.writeFileSync(file, text);
+  } catch {
+    // 못 써도 앱은 쓸 수 있다
+  }
+}
+
+async function cliState() {
+  const win32 = process.platform === 'win32';
+  return { supported: win32, shim: path.join(cliDir(), 'pixel.cmd'), dir: cliDir(), onPath: win32 ? await userPath('check', cliDir()).catch(() => false) : false };
 }
 
 // ---------- IPC ----------
@@ -542,17 +403,25 @@ function registerIpc() {
     if (id && running.has(id)) throw new Error('아직 답변을 작성하고 있습니다.');
     const isNew = !id;
     const chat = id ? getChat(id) : { id: randomUUID(), title: content.replace(/\s+/g, ' ').slice(0, 40), created: Date.now(), messages: [] };
+    const release = store.lock(chat.id, 'pixel-desktop'); // CLI 가 같은 대화에 답하는 중이면 여기서 멈춘다
     chats.set(chat.id, chat);
     // 폴더 경로는 화면이 보낸 값이 아니라 선택 창에서 고른 값만 쓴다
     chat.folder = useFolder ? state().lastFolder : null;
     chat.messages.push({ role: 'user', content, _ts: Date.now() });
     chat.lastError = undefined;
     store.save(chat);
-    runChat(chat, profile, isNew);
+    runChat(chat, profile, isNew).finally(release);
     return { id: chat.id, title: chat.title, folder: chat.folder };
   });
 
   handle('stop', (id) => running.get(id)?.abort());
+
+  handle('cli-state', () => cliState());
+  handle('cli-path', async (on) => {
+    writeShim();
+    await userPath(on ? 'add' : 'remove', cliDir());
+    return cliState();
+  });
 
   handle('approve', ({ id, answer }) => {
     const a = approvals.get(id);
@@ -747,10 +616,24 @@ else {
   });
   app.whenReady().then(() => {
     Menu.setApplicationMenu(null);
-    store = new Store(app.getPath('userData'));
-    memory = new Memory(path.join(app.getPath('userData'), 'memory'));
+    ws = new Workspace({
+      dir: app.getPath('userData'),
+      app: 'pixel-desktop',
+      fetch: chromiumFetch,
+      unseal,
+      onMcp: () => mcpNotify(),
+      onHookRun: (run) => {
+        hookLog.unshift(run);
+        hookLog.length = Math.min(hookLog.length, 50);
+        send('hooks', hookState());
+      },
+    });
+    store = ws.store;
+    memory = ws.memory;
+    servers = ws.servers;
     registerIpc();
     createWindow();
+    writeShim();
     migrateSecrets().finally(() => {
       for (const c of mcpConfigs()) if (c.enabled) startServer(c);
     });
