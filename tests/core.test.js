@@ -1494,3 +1494,69 @@ test('다시 답하기: 그 질문 뒤를 지우고 새로 답하며, 고친 질
     await ws.close?.();
   });
 });
+
+// ---------- 대화 찾기와 내보내기 ----------
+
+test('대화 찾기: 모든 낱말이 든 대화를 최근 순으로 찾고, 도구 결과와 훅 메시지는 보지 않는다', async () => {
+  const { Store } = await import('../src/core/store.js');
+  const dir = path.join(base, 'search');
+  const store = new Store(dir);
+  const mk = (title, messages, updated) => ({ id: crypto.randomUUID(), title, created: 1, messages, updated });
+  const a = mk('출장비 문의', [
+    { role: 'user', content: '국내 숙박비 한도가 얼마야?' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 't1', function: { name: 'read_document', arguments: '{"path":"규정.docx"}' } }] },
+    { role: 'tool', tool_call_id: 't1', content: '비밀 도구 결과 숙박비', _name: 'read_document', _ok: true, _summary: '3쪽' },
+    { role: 'assistant', content: '국내 출장 **숙박비**는 1박 12만 원입니다.' },
+  ]);
+  const b = mk('회의록 정리', [
+    { role: 'user', content: '회의록 요약해 줘', _attachments: [{ name: '3월 회의.docx', kind: 'file' }] },
+    { role: 'user', content: '훅이 넣은 숙박비 이야기', _hook: true },
+    { role: 'assistant', content: '요약했습니다.' },
+  ]);
+  store.save(a);
+  store.save(b); // b 가 더 최근
+  assert.deepEqual(store.search('숙박비').map((h) => h.id), [a.id], '훅 메시지는 찾지 않는다');
+  const hit = store.search('숙박비 12만')[0];
+  assert.equal(hit.role, 'assistant');
+  assert.match(hit.snippet, /국내 출장 숙박비는 1박 12만 원/, 'Markdown 기호는 뺀다');
+  assert.equal(hit.hits, 2, '낱말이 든 질문과 답');
+  assert.equal(store.search('숙박비 회의록').length, 0, '모든 낱말이 들어 있어야 한다');
+  assert.equal(store.search('비밀 도구').length, 0, '도구 결과는 찾지 않는다');
+  assert.equal(store.search('3월 회의')[0].id, b.id, '첨부 이름도 찾는다');
+  assert.equal(store.search('출장비')[0].role, 'title');
+  assert.deepEqual(store.search('   '), []);
+  // 고친 대화는 다시 읽는다
+  a.messages.push({ role: 'user', content: '해외는 USD 기준이야?' });
+  await new Promise((r) => setTimeout(r, 20));
+  store.save(a);
+  assert.equal(store.search('usd')[0].id, a.id, '대소문자를 가리지 않는다');
+  assert.deepEqual(store.search('요약').map((h) => h.id), [b.id]);
+});
+
+test('내보내기: 질문과 답은 그대로, 도구는 한 줄로, 생각 과정과 도구 결과 원문은 빼고 Markdown 으로 만든다', async () => {
+  const { toMarkdown, exportName } = await import('../src/core/history.js');
+  const chat = {
+    title: '출장비: 문의 / "국내"?',
+    created: new Date(2026, 11, 23, 9, 5).getTime(),
+    model: 'qwen-test',
+    folder: 'C:\\총무',
+    messages: [
+      { role: 'user', content: '숙박비 한도?', _attachments: [{ name: '영수증.png', kind: 'image' }] },
+      { role: 'assistant', content: '찾아보겠습니다.', _reasoning: '숨은 생각', tool_calls: [{ id: 't1', function: { name: 'read_document', arguments: '{"path":"규정.docx"}' } }] },
+      { role: 'tool', tool_call_id: 't1', content: '도구 결과 원문 비밀', _name: 'read_document', _ok: true, _summary: '3쪽' },
+      { role: 'assistant', content: '| 항목 | 한도 |\n|---|---|\n| 숙박 | 12만 원 |' },
+      { role: 'user', content: '고마워' },
+      { role: 'assistant', content: '천만에요', _stopped: true },
+    ],
+  };
+  const md = toMarkdown(chat, { version: '9.9.9' });
+  assert.match(md, /^# 출장비: 문의 \/ "국내"\?\n\n- 시작: 2026-12-23 09:05\n- 모델: qwen-test\n- 폴더: `C:\\총무`/);
+  assert.match(md, /## 질문 1\n\n숙박비 한도\?\n\n첨부: 영수증\.png\(이미지\)/);
+  assert.match(md, /> 찾아보겠습니다\.\n\n- 도구 `read_document` `\{"path":"규정\.docx"\}` → 성공: 3쪽/);
+  assert.match(md, /\| 숙박 \| 12만 원 \|/);
+  assert.match(md, /## 질문 2\n\n고마워\n\n천만에요\n\n_\(여기서 멈췄습니다\)_/);
+  assert.match(md, /픽셀 데스크탑 9\.9\.9에서/);
+  assert.ok(!md.includes('숨은 생각') && !md.includes('도구 결과 원문'));
+  assert.equal(exportName(chat), '출장비_ 문의 _ _국내__.md');
+  assert.equal(exportName({ title: '...' }), '대화.md');
+});

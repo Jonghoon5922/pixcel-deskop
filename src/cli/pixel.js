@@ -5,6 +5,8 @@
 //   pixel -c | --resume <ID>      이어서 하기
 //   pixel --input-format stream-json --output-format stream-json   다른 프로그램이 띄워 JSON 줄로 주고받는다
 //   pixel list [--json]           대화 목록
+//   pixel search <낱말...>        지난 대화 찾기
+//   pixel export <ID> [파일]      대화를 Markdown 으로 내보내기
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -12,6 +14,7 @@ import { parseArgs } from 'node:util';
 import { Workspace, dataDir } from '../core/workspace.js';
 import { choiceOf } from '../core/tools.js';
 import { sizeText } from '../core/attach.js';
+import { exportName, searchTerms, toMarkdown } from '../core/history.js';
 import { Markdown, Screen, bold, color, dim as faint, rule, soft, userBlock, welcome, width } from './ui.js';
 
 const VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
@@ -22,6 +25,8 @@ const HELP = `PixelCli ${VERSION} — 픽셀 데스크탑의 터미널판
   pixel [질문]                  대화형으로 시작합니다(질문을 주면 그것부터 보냅니다)
   pixel -p "질문"               답을 출력하고 끝냅니다
   pixel list [--json]           최근 대화 목록을 봅니다
+  pixel search <낱말...> [--json]  지난 대화에서 찾습니다(제목, 질문, 답)
+  pixel export <ID> [파일]      대화를 Markdown 으로 내보냅니다(파일을 안 주면 화면에 출력)
 
 옵션
   -p, --print                   한 번만 답하고 끝냅니다
@@ -37,7 +42,7 @@ const HELP = `PixelCli ${VERSION} — 픽셀 데스크탑의 터미널판
   -v, --version                 버전
   -h, --help                    이 도움말
 
-대화형 명령: /help, /new, /model [이름], /exit
+대화형 명령: /help, /new, /model [이름], /retry, /edit, /compact, /export [파일], /exit
 설정·대화 기록 폴더: ${dataDir()}
 `;
 
@@ -568,6 +573,48 @@ function listChats(ws, json) {
   if (process.stdout.isTTY) out(dim(`\n이어서 하기: pixel -r <ID 앞부분>   이 폴더의 마지막 대화: pixel -c\n`));
 }
 
+function searchChats(ws, query, json) {
+  if (!searchTerms(query).length) throw new CliError('찾을 낱말을 주세요. 예: pixel search 숙박비 한도');
+  const hits = ws.store.search(query);
+  if (json) return out(`${JSON.stringify(hits)}\n`);
+  if (!hits.length) return out(`"${query}"이(가) 들어 있는 대화가 없습니다.\n`);
+  const terms = searchTerms(query);
+  const shine = (t) => (process.stdout.isTTY ? terms.reduce((x, w) => x.replace(new RegExp(w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), (m) => color('beanie', m)), t) : t);
+  for (const h of hits.slice(0, 30)) {
+    const when = new Date(h.updated).toLocaleString('ko', { dateStyle: 'short', timeStyle: 'short' });
+    out(`${color('beanie', h.id.slice(0, 8))}  ${dim(when.padEnd(16))}  ${shine(h.title)}\n`);
+    if (h.role !== 'title') out(`          ${dim(h.role === 'user' ? '질문' : '답')}  ${shine(h.snippet)}\n`);
+  }
+  if (process.stdout.isTTY) out(dim(`\n이어서 하기: pixel -r <ID 앞부분>   내보내기: pixel export <ID 앞부분> 파일.md\n`));
+}
+
+/** ID 앞부분으로 대화 하나를 고른다 */
+function chatById(ws, prefix) {
+  if (!prefix) throw new CliError('대화 ID(앞부분)를 주세요. ID는 pixel list 나 pixel search 로 봅니다.');
+  const hits = ws.store.list().filter((c) => c.id.startsWith(prefix));
+  if (hits.length !== 1) throw new CliError(hits.length ? `"${prefix}"로 시작하는 대화가 ${hits.length}개입니다. ID를 더 길게 주세요.` : `대화를 찾을 수 없습니다: ${prefix}`);
+  return ws.store.load(hits[0].id);
+}
+
+/** 같은 이름의 파일이 있으면 "이름 (2).md" 처럼 비어 있는 이름을 찾는다 */
+function freeName(dir, name) {
+  const ext = path.extname(name);
+  const stem = name.slice(0, -ext.length || undefined);
+  for (let n = 1; ; n++) {
+    const file = path.join(dir, n === 1 ? name : `${stem} (${n})${ext}`);
+    if (!fs.existsSync(file)) return file;
+  }
+}
+
+function exportChat(ws, prefix, file) {
+  const chat = chatById(ws, prefix);
+  const md = toMarkdown(chat, { version: VERSION });
+  if (!file) return out(md);
+  const where = path.resolve(file);
+  fs.writeFileSync(where, md, 'utf8');
+  out(`내보냈습니다: ${where}\n`);
+}
+
 async function main(argv) {
   if (Number(process.versions.node.split('.')[0]) < 22) throw new CliError(`Node.js 22 이상이 필요합니다(지금 ${process.versions.node}).`);
   const { opts, words } = parse(argv);
@@ -576,6 +623,8 @@ async function main(argv) {
 
   const ws = new Workspace({ app: 'pixel-cli' });
   if (words.length === 1 && words[0] === 'list' && !opts.print) return listChats(ws, opts.json);
+  if (words[0] === 'search' && !opts.print) return searchChats(ws, words.slice(1).join(' '), opts.json);
+  if (words[0] === 'export' && !opts.print) return exportChat(ws, words[1], words.slice(2).join(' '));
 
   const profile = pickProfile(ws, opts.model);
   const picked = openChat(ws, opts);
@@ -744,6 +793,7 @@ async function main(argv) {
         ['/new', '새 대화를 시작합니다'],
         ['/model [이름]', '연결을 보거나 바꿉니다'],
         ['/compact [내용]', '앞의 대화를 요약해 문맥을 비웁니다'],
+        ['/export [파일]', '이 대화를 Markdown 파일로 저장합니다'],
         ['/retry', '마지막 질문에 답을 새로 받습니다'],
         ['/edit 새 질문', '마지막 질문을 고쳐서 다시 보냅니다'],
         ['/think', `생각 과정을 ${session.think ? '접습니다' : '펼쳐 보입니다'}`],
@@ -787,6 +837,21 @@ async function main(argv) {
         out(`  ${color('bad', `✕ ${e.message}`)}\n\n`);
       }
       if (closed && !queue.length) break;
+      continue;
+    }
+    if (t === '/export' || t.startsWith('/export ')) {
+      if (!session.chat.messages.length) {
+        out(`  ${soft('아직 내보낼 대화가 없습니다.')}\n\n`);
+        continue;
+      }
+      try {
+        const given = t.slice(7).trim().replace(/^"(.*)"$/, '$1');
+        const where = given ? path.resolve(session.chat.folder || process.cwd(), given) : freeName(session.chat.folder || process.cwd(), exportName(session.chat));
+        fs.writeFileSync(where, toMarkdown(session.chat, { version: VERSION }), 'utf8');
+        out(`  ${color('good', '●')} ${soft(`내보냈습니다: ${where}`)}\n\n`);
+      } catch (e) {
+        out(`  ${color('bad', `✕ 내보내지 못했습니다: ${e.message}`)}\n\n`);
+      }
       continue;
     }
     if (t === '/new') {

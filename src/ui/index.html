@@ -13,6 +13,9 @@
       <button type="button" data-g="date">날짜별</button>
       <button type="button" data-g="folder">폴더별</button>
     </div>
+    <div class="chat-search">
+      <input id="chat-search" type="search" placeholder="대화 찾기 (Ctrl+K)" aria-label="지난 대화 찾기" autocomplete="off" spellcheck="false">
+    </div>
     <nav id="chats" aria-label="대화 목록"></nav>
     <button id="sched" class="server" title="예약 실행"></button>
     <button id="context" class="server" title="지침과 기억"></button>
@@ -26,6 +29,7 @@
       <button id="folder-off" class="quiet" hidden>폴더 닫기</button>
       <span id="usage" class="usage"></span>
       <button id="compact" class="quiet" title="앞의 대화를 요약해 모델의 문맥을 비웁니다. 화면의 대화는 그대로 남습니다." hidden>대화 요약</button>
+      <button id="export" class="quiet" title="이 대화를 Markdown 파일로 저장합니다" hidden>내보내기</button>
       <button id="update" class="btn update" hidden></button>
     </header>
 

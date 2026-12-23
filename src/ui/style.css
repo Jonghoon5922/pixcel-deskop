@@ -60,6 +60,15 @@ nav .group:hover { color: var(--ink); }
 .chat:hover .del, .chat .del:focus-visible, .chat .del.sure { width: auto; padding-inline: 8px; }
 .chat .del.sure { color: var(--bad); font-weight: 600; }
 .chat.busy .open::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 7px; background: var(--beanie); vertical-align: 2px; }
+.chat-search { margin-top: 10px; }
+.chat-search input { width: 100%; box-sizing: border-box; padding: 6px 9px; border: 1px solid var(--line); border-radius: 2px; background: var(--paper); color: var(--ink); font: inherit; font-size: 13px; }
+.found-row { display: block; width: 100%; margin: 2px 0; padding: 6px 8px; border: 0; border-radius: 3px; background: none; text-align: left; color: var(--ink); font: inherit; cursor: pointer; }
+.found-row:hover, .found-row.on { background: var(--suit-wash); }
+.found-row b { display: block; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.found-row span { display: block; margin-top: 2px; font-size: 12px; line-height: 1.45; color: var(--soft); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.found-row small { color: var(--soft); font-size: 11px; }
+mark { background: color-mix(in srgb, var(--beanie) 45%, transparent); color: inherit; padding: 0 1px; border-radius: 1px; }
+#log .found { box-shadow: -3px 0 0 var(--beanie); }
 .empty-list { margin: 8px; font-size: 13px; color: var(--soft); }
 .server { border: 0; border-top: 1px solid var(--line); background: none; text-align: left; padding: 11px 8px 3px; font-size: 13px; line-height: 1.5; }
 .server:hover b { text-decoration: underline; }

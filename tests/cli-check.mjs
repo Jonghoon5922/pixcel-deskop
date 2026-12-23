@@ -222,6 +222,32 @@ try {
   assert.match(r.stdout, /마지막 질문을 고쳐서 다시 보냅니다/);
   assert.match(r.stdout, /질문 1개를 받았습니다/, '고친 질문이 앞의 질문을 대신한다');
 
+  // 대화 찾기와 내보내기
+  r = await run(['search', '기록', '몇']);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /^[0-9a-f]{8} .*\n +질문 +기록 몇 개야/m, '찾은 대화와 낱말이 든 질문을 보여 준다');
+  r = await run(['search', '--json', '기록 몇']);
+  const found = JSON.parse(r.stdout);
+  assert.ok(found.length >= 1 && found[0].role === 'user');
+  r = await run(['search', '없는낱말xyz']);
+  assert.match(r.stdout, /들어 있는 대화가 없습니다/);
+  r = await run(['search']);
+  assert.equal(r.code, 2);
+  r = await run(['export', found[0].id.slice(0, 8)]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /^# .+\n[\s\S]*## 질문 \d+\n\n기록 몇 개야/);
+  r = await run(['export', found[0].id.slice(0, 8), '내보내기.md']);
+  assert.match(await fs.readFile(path.join(work, '내보내기.md'), 'utf8'), /기록 몇 개야/);
+  r = await run(['export', 'ffffffff']);
+  assert.equal(r.code, 2);
+  assert.match(r.stderr, /대화를 찾을 수 없습니다/);
+  r = await run([], { input: '/export\n안녕\n/export\n/export\n/export 내 대화.md\n/exit\n' });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /아직 내보낼 대화가 없습니다/);
+  assert.match(r.stdout, /내보냈습니다: .+안녕\.md/);
+  assert.match(r.stdout, /내보냈습니다: .+안녕 \(2\)\.md/, '있는 파일은 덮어쓰지 않는다');
+  assert.match(await fs.readFile(path.join(work, '내 대화.md'), 'utf8'), /## 질문 1\n\n안녕\n\n안녕하세요, 픽셀입니다\./);
+
   console.log('CLI 점검 통과');
 } finally {
   await new Browser({ dir: path.join(data, 'browser'), headless: true }).quit().catch(() => {});

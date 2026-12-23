@@ -111,7 +111,7 @@ const llm = await fakeLlm((b) => {
 
 // PIXEL_APP_EXE 에 포장된 exe(dist/win-unpacked/PixelDesktop.exe)를 주면 그 앱을 점검한다
 const exe = process.env.PIXEL_APP_EXE;
-const app = spawn(exe || electron, [...(exe ? [] : ['.']), `--remote-debugging-port=${PORT}`], { env: { ...process.env, PIXEL_DESKTOP_DATA: data, PIXEL_NO_UPDATE: '1', PIXEL_NO_NOTIFY: '1', PIXEL_BROWSER_HEADLESS: '1' }, stdio: ['ignore', 'pipe', 'pipe'] });
+const app = spawn(exe || electron, [...(exe ? [] : ['.']), `--remote-debugging-port=${PORT}`], { env: { ...process.env, PIXEL_DESKTOP_DATA: data, PIXEL_NO_UPDATE: '1', PIXEL_NO_NOTIFY: '1', PIXEL_BROWSER_HEADLESS: '1', PIXEL_SAVE_AS: path.join(base, '내보낸 대화.md') }, stdio: ['ignore', 'pipe', 'pipe'] });
 let output = '';
 app.stdout.on('data', (d) => { output += d; });
 app.stderr.on('data', (d) => { output += d; });
@@ -250,6 +250,32 @@ try {
   const kept = JSON.parse(await fs.readFile(path.join(data, 'conversations', (await fs.readdir(path.join(data, 'conversations'))).find((f) => f.endsWith('.json'))), 'utf8'));
   assert.equal(kept.messages.at(-1).content, '새 답 2: 다시 물음 하나', '고친 대화를 저장한다');
   assert.equal(kept.messages.filter((m) => m.role === 'user').length, 3);
+
+  // 대화 찾기: Ctrl+K 로 찾기 칸에 가서 낱말을 적으면 목록 대신 찾은 대화와 그 대목이 나온다. 고르면 그 자리를 칠한다
+  await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))`);
+  assert.equal(await js(`document.activeElement.id`), 'chat-search');
+  await type('chat-search', '없는낱말 12만');
+  await until(`document.querySelector('#chats .empty-list')?.textContent.includes('없습니다')`, '찾은 대화 없음');
+  await type('chat-search', '12만 숙박비');
+  await until(`document.querySelector('#chats .found-row')`, '대화 찾기');
+  assert.match(await js(`document.querySelector('#chats h3').textContent`), /찾은 대화 1개/);
+  assert.deepEqual(await js(`[...document.querySelectorAll('.found-row mark')].map((m) => m.textContent)`), ['숙박비', '숙박비', '12만'], '제목과 대목의 낱말을 칠한다');
+  await click('#new-chat');
+  await click('.found-row');
+  await until(`document.querySelector('#log .found mark')`, '찾은 대화 열기');
+  assert.ok(await js(`[...document.querySelectorAll('#log .answer.found')].some((n) => n.textContent.includes('12만 원'))`));
+  await shot('7e-대화찾기');
+  await js(`document.getElementById('chat-search').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  await until(`document.querySelector('#chats .chat') && !document.querySelector('#log mark')`, '찾기 지우기');
+
+  // 내보내기: 대화를 Markdown 파일로 저장한다(시험에서는 저장 창 대신 PIXEL_SAVE_AS)
+  assert.equal(await js(`document.getElementById('export').hidden`), false);
+  await click('#export');
+  await until(`[...document.querySelectorAll('.ctx-note')].some((n) => n.textContent.includes('내보냈습니다'))`, '내보내기');
+  const md = await fs.readFile(path.join(base, '내보낸 대화.md'), 'utf8');
+  assert.match(md, /^# 국내 출장 숙박비 한도가 얼마야\?/);
+  assert.match(md, /## 질문 3\n\n다시 물음 하나\n\n[\s\S]*새 답 2: 다시 물음 하나/);
+  assert.match(md, /- 도구 `read_document`/);
 
   // 실행 중에 지운 대화가 되살아나지 않는다
   await click('#new-chat');

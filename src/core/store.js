@@ -1,6 +1,7 @@
 // 설정과 대화를 사용자 데이터 폴더에 JSON 으로 저장한다.
 import fs from 'node:fs';
 import path from 'node:path';
+import { chatEntries, matchChat, searchTerms } from './history.js';
 
 const ID = /^[0-9a-f-]{36}$/;
 
@@ -32,6 +33,7 @@ export class Store {
     this.settings = { profiles: [], activeProfile: null, lastFolder: null, mcp: [], builtin: {}, skillsOff: [], claudeSkills: false, ...saved };
     this.index = new Map(); // 대화 ID → 요약
     this.mtimes = new Map(); // 대화 ID → 마지막으로 읽은 파일 시각
+    this.texts = new Map(); // 대화 ID → { mtime, entries } 찾기용 글(바뀐 대화만 다시 읽는다)
     this.refresh();
   }
 
@@ -105,6 +107,36 @@ export class Store {
   list() {
     this.refresh();
     return [...this.index.values()].sort((a, b) => b.updated - a.updated);
+  }
+
+  /**
+   * 지난 대화를 찾는다. 모든 낱말이 든 대화를 최근 순으로 돌려준다:
+   * [{ id, title, updated, folder, role, snippet, hits, at }] (history.js 의 matchChat)
+   */
+  search(query, limit = 50) {
+    const terms = searchTerms(query);
+    if (!terms.length) return [];
+    const out = [];
+    for (const c of this.list()) {
+      let mtime;
+      try {
+        mtime = fs.statSync(this.file(c.id)).mtimeMs;
+      } catch {
+        continue;
+      }
+      let t = this.texts.get(c.id);
+      if (t?.mtime !== mtime) {
+        const chat = readJson(this.file(c.id));
+        if (!chat) continue;
+        t = { mtime, entries: chatEntries(chat) };
+        this.texts.set(c.id, t);
+      }
+      const hit = matchChat(t.entries, terms);
+      if (hit) out.push({ ...c, ...hit });
+      if (out.length >= limit) break;
+    }
+    for (const id of this.texts.keys()) if (!this.index.has(id)) this.texts.delete(id);
+    return out;
   }
 
   load(id) {

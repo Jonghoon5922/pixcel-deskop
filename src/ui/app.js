@@ -477,11 +477,156 @@ for (const b of $('chat-sort').querySelectorAll('button')) {
   };
 }
 
+// ---------- 대화 찾기 ----------
+// 왼쪽 위 칸에 적으면 목록 대신 찾은 대화를 보여 준다. 고르면 그 대화를 열고 찾은 낱말을 칠한다
+
+let finding = { q: '', hits: [], terms: [] };
+const termsOf = (q) => [...new Set(q.toLowerCase().replace(/\s+/g, ' ').trim().split(' ').filter(Boolean))].slice(0, 8);
+
+/** 글에서 낱말을 <mark> 로 칠한 조각들(innerHTML 을 쓰지 않는다) */
+function marked_(text, terms) {
+  const frag = document.createDocumentFragment();
+  const low = text.toLowerCase();
+  let i = 0;
+  while (i < text.length) {
+    let at = -1;
+    let len = 0;
+    for (const t of terms) {
+      const j = low.indexOf(t, i);
+      if (j >= 0 && (at < 0 || j < at || (j === at && t.length > len))) {
+        at = j;
+        len = t.length;
+      }
+    }
+    if (at < 0) break;
+    if (at > i) frag.append(text.slice(i, at));
+    frag.append(el('mark', '', text.slice(at, at + len)));
+    i = at + len;
+  }
+  if (i < text.length) frag.append(text.slice(i));
+  return frag;
+}
+
+function renderFound(nav) {
+  if (!finding.hits.length) return nav.append(el('p', 'empty-list', `"${finding.q}"이(가) 들어 있는 대화가 없습니다.`));
+  nav.append(el('h3', '', `찾은 대화 ${finding.hits.length}개`));
+  for (const h of finding.hits) {
+    const row = el('button', `found-row${h.id === chat?.id ? ' on' : ''}`);
+    row.type = 'button';
+    const title = el('b');
+    title.append(marked_(h.title || '(제목 없음)', finding.terms));
+    const snip = el('span');
+    if (h.role !== 'title') snip.append(marked_(h.snippet, finding.terms));
+    const when = new Date(h.updated).toLocaleDateString('ko', { month: 'short', day: 'numeric' });
+    row.append(title, snip, el('small', '', `${when}${h.hits ? ` · ${h.hits}곳` : ''}`));
+    row.onclick = () => openFound(h);
+    nav.append(row);
+  }
+}
+
+let findTimer = 0;
+async function runFind() {
+  const q = $('chat-search').value.trim();
+  const terms = termsOf(q);
+  if (!terms.length) {
+    finding = { q: '', hits: [], terms: [] };
+    unmark();
+    return renderChrome();
+  }
+  const hits = await ask('searchChats', q).catch(() => []);
+  if ($('chat-search').value.trim() !== q) return; // 그사이 더 적었다
+  finding = { q, hits, terms };
+  renderChrome();
+}
+$('chat-search').oninput = () => {
+  clearTimeout(findTimer);
+  findTimer = setTimeout(runFind, 150);
+};
+$('chat-search').onkeydown = (e) => {
+  if (e.key === 'Escape') {
+    $('chat-search').value = '';
+    runFind();
+    input.focus();
+  } else if (e.key === 'Enter' && finding.hits.length) {
+    e.preventDefault();
+    openFound(finding.hits.find((h) => h.id !== chat?.id) || finding.hits[0]);
+  }
+};
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k' && !document.querySelector('dialog[open]')) {
+    e.preventDefault();
+    $('chat-search').focus();
+    $('chat-search').select();
+  }
+});
+
+/** 찾은 대화를 열고, 낱말이 든 질문과 답을 칠한 뒤 가장 잘 맞는 곳으로 내린다 */
+async function openFound(h) {
+  await openChat(h.id);
+  const terms = finding.terms;
+  let best = null;
+  let score = 0;
+  for (const node of log.querySelectorAll(':scope > .user p, :scope > .answer')) {
+    const low = node.textContent.toLowerCase();
+    const n = terms.filter((t) => low.includes(t)).length;
+    if (!n) continue;
+    node.classList.add('found');
+    markIn(node, terms);
+    if (n > score) {
+      best = node;
+      score = n;
+    }
+  }
+  best?.scrollIntoView({ block: 'center' });
+}
+
+/** 그려 둔 글 안의 낱말을 칠한다(글자 마디만 바꾸고 구조는 그대로 둔다) */
+function markIn(root, terms) {
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const nodes = [];
+  while (walk.nextNode()) nodes.push(walk.currentNode);
+  for (const t of nodes) {
+    const low = t.nodeValue.toLowerCase();
+    if (!terms.some((x) => low.includes(x)) || t.parentElement.closest('mark')) continue;
+    t.replaceWith(marked_(t.nodeValue, terms));
+  }
+}
+function unmark() {
+  for (const m of log.querySelectorAll('mark')) m.replaceWith(m.textContent);
+  for (const n of log.querySelectorAll('.found')) {
+    n.classList.remove('found');
+    n.normalize();
+  }
+}
+
+// ---------- 내보내기 ----------
+
+$('export').onclick = async () => {
+  if (!chat?.id) return;
+  try {
+    const r = await ask('exportChat', chat.id);
+    if (!r) return;
+    const name = r.path.split(/[\\/]/).pop();
+    say(`대화를 내보냈습니다: ${name}`, 'flag', 6000);
+    const note = el('div', 'ctx-note', `내보냈습니다: ${r.path} `);
+    const show = el('button', 'quiet', '폴더에서 보기');
+    show.type = 'button';
+    show.onclick = () => ask('showFile').catch(() => {});
+    note.append(show);
+    append(note, true);
+  } catch (e) {
+    say(`내보내지 못했습니다: ${e.message}`, 'stuck', 8000);
+  }
+};
+
 function renderChrome() {
   const nav = $('chats');
   nav.replaceChildren();
-  renderChats(nav);
-  if (!state.chats.length) nav.append(el('p', 'empty-list', '나눈 대화가 여기에 쌓입니다.'));
+  if (finding.q) renderFound(nav);
+  else {
+    renderChats(nav);
+    if (!state.chats.length) nav.append(el('p', 'empty-list', '나눈 대화가 여기에 쌓입니다.'));
+  }
 
   const ctx = $('context');
   const ctxParts = [];
@@ -513,6 +658,7 @@ function renderChrome() {
   const u = chat?.usage;
   $('usage').textContent = u?.input ? `입력 ${ko(u.input)} · 출력 ${ko(u.output)} 토큰` : '';
   $('compact').hidden = !chat || chat.messages.filter((m) => m.role === 'user').length < 2;
+  $('export').hidden = !chat?.id;
   $('compact').disabled = isBusy();
   document.body.classList.toggle('busy-chat', isBusy()); // 답하는 동안은 질문 고치기를 숨긴다
   $('submit').textContent = isBusy() ? '멈추기' : '보내기';

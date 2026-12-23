@@ -12,6 +12,7 @@ import { CHOICES, choiceOf, modeOf } from '../core/tools.js';
 import { loadInstructions, MemoryError, INSTRUCTION_FILES } from '../core/context.js';
 import { Workspace } from '../core/workspace.js';
 import { inside, MAX_FILES } from '../core/attach.js';
+import { exportName, toMarkdown } from '../core/history.js';
 import { shimText, userPath } from '../core/userpath.js';
 import { describe as describeSchedule, nextRun, normalizeSchedule, ScheduleError, taskXml } from '../core/schedule.js';
 import * as winTasks from '../core/winTasks.js';
@@ -637,6 +638,30 @@ function registerIpc() {
   });
 
   handle('stop', (id) => running.get(id)?.abort());
+
+  // 지난 대화 찾기(제목, 질문, 답, 첨부 이름)
+  handle('search-chats', (query) => store.search(String(query || '').slice(0, 200)));
+
+  // 대화를 Markdown 파일로 내보낸다. 저장할 곳은 저장 창에서 고른다(시험에서는 PIXEL_SAVE_AS 로 정한다)
+  handle('export-chat', async (id) => {
+    const chat = getChat(id);
+    const where = CUSTOM_DATA && process.env.PIXEL_SAVE_AS
+      ? process.env.PIXEL_SAVE_AS
+      : (await dialog.showSaveDialog(win, {
+        title: '대화 내보내기',
+        defaultPath: path.join(chat.folder && fs.existsSync(chat.folder) ? chat.folder : app.getPath('documents'), exportName(chat)),
+        filters: [{ name: 'Markdown', extensions: ['md'] }, { name: '텍스트', extensions: ['txt'] }],
+      })).filePath;
+    if (!where) return null;
+    await fs.promises.writeFile(where, toMarkdown(chat, { version: app.getVersion() }), 'utf8');
+    exported = where;
+    return { path: where };
+  });
+  // 방금 내보낸 파일만 탐색기에서 보여 준다(화면이 아무 경로나 열게 하지 않는다)
+  let exported = null;
+  handle('show-file', () => {
+    if (exported && fs.existsSync(exported)) shell.showItemInFolder(exported);
+  });
 
   // ---------- 첨부 ----------
   // 끌어 놓은 파일의 경로는 preload 가 File 에서 얻는다(화면이 경로를 지어낼 수 없다). 붙여 넣은 이미지는 내용을 받는다.
