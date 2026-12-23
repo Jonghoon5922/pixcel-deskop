@@ -15,7 +15,7 @@
 import { spawn } from 'node:child_process';
 import { killTree } from './proc.js';
 
-export const EVENTS = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'Notification', 'Stop', 'SubagentStart', 'SubagentStop', 'SessionEnd'];
+export const EVENTS = ['SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'Notification', 'Stop', 'SubagentStart', 'SubagentStop', 'PreCompact', 'SessionEnd'];
 const OUT_MAX = 64 * 1024;
 const DEFAULT_TIMEOUT = 60;
 

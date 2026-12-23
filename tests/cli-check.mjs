@@ -20,6 +20,7 @@ await fs.writeFile(path.join(work, '메모.txt'), '회의는 3시입니다.\n');
 
 const llm = await fakeLlm((b) => {
   const last = b.messages.at(-1);
+  if (b.messages[0].content.includes('대화 기록을 요약하는 도우미')) return { text: '요약: 인사를 나눴다' };
   const users = b.messages.filter((m) => m.role === 'user');
   const q = users.at(-1).content;
   if (last.role === 'tool') return { text: `도구 결과를 봤습니다: ${String(last.content).slice(0, 40)}` };
@@ -163,14 +164,22 @@ try {
   end = await waitFor((e) => e.type === 'end', 2);
   assert.equal(end.status, 'done');
   assert.equal(await fs.readFile(path.join(work, '결과.txt'), 'utf8'), '완료');
+  // 앞의 대화를 요약한다
+  p.stdin.write(`${JSON.stringify({ type: 'compact' })}\n`);
+  const compacted = await waitFor((e) => e.type === 'compact' && e.phase === 'end');
+  assert.equal(compacted.summary, '요약: 인사를 나눴다');
+  assert.equal(compacted.trigger, 'manual');
   p.stdin.end();
   assert.equal(await new Promise((r2) => p.on('close', r2)), 0);
   const saved = JSON.parse(await fs.readFile(path.join(data, 'conversations', `${init.session_id}.json`), 'utf8'));
   assert.equal(saved.messages.filter((m) => m.role === 'user').length, 2, '대화를 데스크탑과 같은 곳에 저장한다');
+  assert.equal(saved.compact?.summary, '요약: 인사를 나눴다', '요약도 대화 파일에 남긴다');
 
   // 8. 대화형: 표준 입력으로 줄을 넣는다
-  r = await run([], { input: '안녕\n/model\n/exit\n' });
+  r = await run([], { input: '안녕\n/compact\n안녕\n/compact\n/model\n/exit\n' });
   assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /요약할 만큼 앞의 대화가 없습니다/);
+  assert.match(r.stdout, /앞의 대화\(메시지 2개\)를 요약했습니다/);
   assert.match(r.stdout, /안녕하세요, 픽셀입니다/);
   assert.match(r.stdout, /● 가짜 \(qwen-test\)/);
 

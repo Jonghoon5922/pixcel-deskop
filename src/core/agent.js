@@ -67,13 +67,18 @@ export function systemPrompt({ root, tools, names = null, external = false, inst
   return lines.join('\n');
 }
 
+/** 긴 대화를 요약해 두었으면(compact.js) 시스템 프롬프트 끝에 붙인다 */
+export function summaryBlock(summary) {
+  return summary ? `\n\n아래는 이 대화의 앞부분을 요약한 것입니다. 앞부분의 원래 메시지는 보이지 않으므로 이 요약을 기준으로 이어 갑니다.\n<conversation-summary>\n${summary}\n</conversation-summary>` : '';
+}
+
 /** 토큰 수 어림값. 한글은 한 글자를 한 토큰으로 넉넉하게 센다 */
 export function estimate(text) {
   let wide = 0;
   for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) > 127) wide++;
   return Math.ceil(wide + (text.length - wide) / 3.5);
 }
-const cost = (m) => estimate((m.content || '') + (m.tool_calls ? JSON.stringify(m.tool_calls) : '')) + 8;
+export const messageCost = (m) => estimate((m.content || '') + (m.tool_calls ? JSON.stringify(m.tool_calls) : '')) + 8;
 
 /** 저장용 필드(_로 시작)를 빼고, 문맥 길이에 맞게 오래된 것부터 줄인다 */
 const ANTHROPIC_BLOCKS = Symbol.for('pixel.anthropicBlocks');
@@ -90,11 +95,11 @@ export function buildMessages(system, history, budget) {
       if (m._context) out.content = `${out.content}\n\n<hook-context>\n${m._context}\n</hook-context>`;
       return out;
     });
-  let total = estimate(system) + msgs.reduce((n, m) => n + cost(m), 0);
+  let total = estimate(system) + msgs.reduce((n, m) => n + messageCost(m), 0);
   const replace = (i, content) => {
-    total -= cost(msgs[i]);
+    total -= messageCost(msgs[i]);
     msgs[i] = { ...msgs[i], content };
-    total += cost(msgs[i]);
+    total += messageCost(msgs[i]);
   };
   // 1) 마지막 두 개를 뺀 오래된 도구 결과를 비운다
   const toolAt = msgs.flatMap((m, i) => (m.role === 'tool' ? [i] : []));
@@ -106,7 +111,7 @@ export function buildMessages(system, history, budget) {
   while (total > budget) {
     const next = msgs.findIndex((m, i) => i > 0 && m.role === 'user');
     if (next < 0) break;
-    for (const m of msgs.splice(0, next)) total -= cost(m);
+    for (const m of msgs.splice(0, next)) total -= messageCost(m);
   }
   // 3) 질문 하나만으로 넘치면 남은 도구 결과도 자른다
   for (let i = 0; i < msgs.length && total > budget; i++) {
@@ -134,7 +139,7 @@ function validJson(s) {
  * hook(event, payload, target) → runHooks 의 결과. PreToolUse, PostToolUse(Failure), Stop 을 여기서 부른다.
  * 돌려주는 값: { status: 'done' | 'stopped' | 'limit' | 'bad-tools' | 'hook-stop', usage, reason? }
  */
-export async function runAgent({ client, caps = {}, history, root, contextTokens = 32_768, maxToolCalls = 20, signal, on = () => {}, external = null, approve = async () => 'deny', hook = null, modes = {}, fetch = undefined, instructions = '', memoryText = '', memory = null, skills = [], agents = null, allow = null, role = '', stopEvent = 'Stop', saveSub = null, models = null, browser = null }) {
+export async function runAgent({ client, caps = {}, history, root, contextTokens = 32_768, maxToolCalls = 20, signal, on = () => {}, external = null, approve = async () => 'deny', hook = null, modes = {}, fetch = undefined, instructions = '', memoryText = '', memory = null, skills = [], agents = null, allow = null, role = '', stopEvent = 'Stop', saveSub = null, models = null, browser = null, from = 0, summary = '' }) {
   const toolsOk = caps.tools !== false;
   const extra = toolsOk && external?.defs.length ? external : null;
   const callable = skills.filter((s) => s.enabled && s.model);
@@ -160,7 +165,7 @@ export async function runAgent({ client, caps = {}, history, root, contextTokens
   const defs = [...mine, ...extDefs];
   const extNames = new Set(extDefs.map((d) => d.function.name));
   const canTool = defs.length > 0;
-  const system = systemPrompt({ root, tools: toolsOk, names: mineNames, external: Boolean(extra), instructions, memory: memoryText, skills: skillList(callable, Math.max(800, Math.floor(contextTokens * 0.05))), agents: (agents || []).map((a) => `- ${a.name}: ${a.description}`).join('\n'), role });
+  const system = systemPrompt({ root, tools: toolsOk, names: mineNames, external: Boolean(extra), instructions, memory: memoryText, skills: skillList(callable, Math.max(800, Math.floor(contextTokens * 0.05))), agents: (agents || []).map((a) => `- ${a.name}: ${a.description}`).join('\n'), role }) + summaryBlock(summary);
   // 답변이 들어갈 자리와 도구 정의의 몫을 남긴다
   const budget = Math.floor(contextTokens * 0.7) - (canTool ? estimate(JSON.stringify(defs)) + 200 : 0);
   const maxChars = Math.max(1500, Math.min(12_000, Math.floor(contextTokens * 0.25)));
@@ -342,7 +347,7 @@ export async function runAgent({ client, caps = {}, history, root, contextTokens
     let r;
     try {
       r = await client.chat({
-        messages: buildMessages(system, history, budget),
+        messages: buildMessages(system, from ? history.slice(from) : history, budget),
         tools: offer ? defs : undefined,
         stream: caps.stream !== false && !(offer && caps.streamTools === false),
         includeUsage: caps.usage !== false,

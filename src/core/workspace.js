@@ -15,6 +15,7 @@ import { loadInstructions, Memory } from './context.js';
 import { scanSkills, scanAgents, skillBody, slashOf } from './skills.js';
 import { isDpapi, unprotect } from './secret.js';
 import { Browser } from './browser.js';
+import { compactChat, cutPoint, tailCost, AUTO_AT } from './compact.js';
 
 /** 데스크탑 앱의 사용자 데이터 폴더(Electron 의 appData/PixelDesktop). PIXEL_DESKTOP_DATA 가 있으면 그것을 쓴다 */
 export function dataDir(env = process.env) {
@@ -283,8 +284,10 @@ export class Workspace {
         prompt._skillText = await skillBody(picked, slash.args);
         on({ type: 'skill', name: picked.name });
       }
-      const r = await runAgent({
-        client: this.clientFor(profile, await this.decryptKey(profile)),
+      const client = this.clientFor(profile, await this.decryptKey(profile));
+      await this.compact(chat, { profile, client, signal, on, hook, trigger: 'auto' });
+      const run = async () => runAgent({
+        client,
         caps: profile.caps || {},
         history: chat.messages,
         root: chat.folder,
@@ -309,13 +312,54 @@ export class Workspace {
         saveSub: (agentId, data) => {
           if (alive()) this.store.saveSub(chat.id, agentId, data);
         },
+        from: chat.compact?.upto || 0,
+        summary: chat.compact?.summary || '',
       });
+      let r;
+      try {
+        r = await run();
+      } catch (e) {
+        // 어림값보다 실제 대화가 길어 서버가 거절하면, 앞부분을 요약하고 한 번 더 해 본다
+        if (e.kind !== 'context' || !(await this.compact(chat, { profile, client, signal, on, hook, trigger: 'auto', force: true }))) throw e;
+        r = await run();
+      }
       chat.usage = { input: (chat.usage?.input || 0) + r.usage.input, output: (chat.usage?.output || 0) + r.usage.output };
       if (r.usage.last) chat.context = r.usage.last;
       chat.model = profile.model;
       return { type: 'end', status: r.status, usage: chat.usage, reason: r.reason };
     } catch (e) {
       return { type: 'end', status: 'error', error: e.message, kind: e.kind, blocked: chat.messages.at(-1)?._blocked };
+    }
+  }
+
+  /**
+   * 긴 대화의 앞부분을 요약한다(compact.js). trigger: 'auto'(답하기 전에 길면) | 'manual'(사용자가 직접)
+   * on 으로 { type: 'compact', phase: 'start' | 'end' | 'error', ... } 를 알린다. 요약했으면 결과를, 아니면 null 을 돌려준다.
+   * 자동 요약이 실패하면 예전처럼 오래된 메시지를 빼고 이어 간다. 직접 요약이 실패하면 오류를 던진다.
+   */
+  async compact(chat, { profile, client, signal, on = () => {}, hook, trigger = 'manual', force = trigger === 'manual', focus = '' }) {
+    if (this.settings.autoCompact === false && trigger === 'auto' && !force) return null;
+    const tokens = profile?.contextTokens || 32_768;
+    if (!force && tailCost(chat) < tokens * AUTO_AT) return null;
+    if (cutPoint(chat.messages, chat.compact?.upto || 0, Math.floor(tokens * 0.2)) < 0) return null;
+    const pre = await (hook || this.hooksFor(chat, profile))('PreCompact', { trigger, custom_instructions: focus }, trigger);
+    if (pre.block || pre.stop) {
+      on({ type: 'compact', phase: 'error', trigger, error: `훅이 요약을 막았습니다: ${pre.block || pre.stop}` });
+      if (trigger === 'manual') throw Object.assign(new Error(`훅이 요약을 막았습니다: ${pre.block || pre.stop}`), { kind: 'hook' });
+      return null;
+    }
+    on({ type: 'compact', phase: 'start', trigger });
+    try {
+      const r = await compactChat(chat, { client: client || this.clientFor(profile, await this.decryptKey(profile)), caps: profile?.caps || {}, contextTokens: tokens, signal, force: true, focus });
+      if (r) {
+        this.store.save(chat);
+        on({ type: 'compact', phase: 'end', trigger, ...r, upto: chat.compact.upto, summary: chat.compact.summary });
+      }
+      return r;
+    } catch (e) {
+      if (e.name === 'AbortError' || signal?.aborted || trigger === 'manual') throw e;
+      on({ type: 'compact', phase: 'error', trigger, error: e.message });
+      return null;
     }
   }
 

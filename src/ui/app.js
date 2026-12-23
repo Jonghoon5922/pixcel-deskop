@@ -65,6 +65,14 @@ function addContextNote(e) {
   row.title = [...e.files, ...e.notes].join('\n');
   append(row);
 }
+/** 앞의 대화를 요약한 자리. 눌러서 요약 내용을 펼쳐 본다 */
+function compactNote(summary, before) {
+  const box = el('details', 'compact-note');
+  box.append(el('summary', '', '✻ 여기까지의 대화를 요약해 두었습니다. 모델은 이 요약과 그 뒤의 대화를 봅니다.'), el('div', 'compact-body', summary || ''));
+  if (before) log.insertBefore(box, before);
+  else append(box);
+  return box;
+}
 /** 훅이 모델에게 더 하라고 요청했거나 무언가를 막았을 때 보여 준다 */
 const addHookNote = (text) => (work ? inWork(el('div', 'hook-note', text)) : append(el('div', 'hook-note', text)));
 
@@ -392,6 +400,8 @@ function renderChrome() {
   $('folder').disabled = $('folder-off').disabled = isBusy();
   const u = chat?.usage;
   $('usage').textContent = u?.input ? `입력 ${ko(u.input)} · 출력 ${ko(u.output)} 토큰` : '';
+  $('compact').hidden = !chat || chat.messages.filter((m) => m.role === 'user').length < 2;
+  $('compact').disabled = isBusy();
   $('submit').textContent = isBusy() ? '멈추기' : '보내기';
   $('submit').classList.toggle('primary', !isBusy());
 }
@@ -404,7 +414,10 @@ function renderLog() {
   work = null;
   loose = [];
   if (!chat?.messages.length) return hello();
-  for (const m of chat.messages) drawMessage(m);
+  chat.messages.forEach((m, i) => {
+    if (i && i === chat.compact?.upto) compactNote(chat.compact.summary);
+    drawMessage(m);
+  });
   if (!isBusy()) closeWork(chat.messages.at(-1)?._ts);
   if (chat.lastError) addProblem(chat.lastError);
   log.scrollTop = log.scrollHeight;
@@ -553,6 +566,14 @@ window.pixel.onAgent(async (e) => {
     const what = toolLabel(e.name, e.args, e.label);
     if (row) row.querySelector('.got').textContent = `→ ${what}`;
     say(`하위 작업: ${what}`, 'type');
+  } else if (e.type === 'compact') {
+    if (e.phase === 'start') say('앞의 대화를 요약하고 있습니다', 'type');
+    else if (e.phase === 'end') {
+      chat.compact = { summary: e.summary, upto: e.upto };
+      // 자동 요약은 방금 보낸 질문 앞에서 자른다
+      compactNote(e.summary, e.trigger === 'auto' ? [...log.querySelectorAll('.user')].at(-1) : null);
+      say(`앞의 대화(메시지 ${e.count}개)를 요약했습니다`, 'flag', 4000);
+    } else if (e.phase === 'error') append(el('div', 'ctx-note', `대화를 요약하지 못해 오래된 메시지를 빼고 이어 갑니다: ${e.error}`));
   } else if (e.type === 'skill') {
     append(el('div', 'ctx-note', `스킬 적용: ${e.name}`));
   } else if (e.type === 'context') {
@@ -644,6 +665,22 @@ input.onkeydown = (e) => {
 };
 $('new-chat').onclick = newChat;
 $('folder').onclick = pickFolder;
+$('compact').onclick = async () => {
+  if (!chat?.id || isBusy()) return;
+  const id = chat.id;
+  busy.add(id);
+  renderChrome();
+  try {
+    const r = await ask('compact', { id });
+    if (!r) say('요약할 만큼 앞의 대화가 없습니다', 'idle', 4000);
+    else if (r.stopped) say('요약을 멈췄습니다', 'idle', 4000);
+  } catch (e) {
+    say(`요약하지 못했습니다: ${e.message}`, 'stuck', 8000);
+  } finally {
+    busy.delete(id);
+    renderChrome();
+  }
+};
 $('folder-off').onclick = () => { useFolder = false; renderChrome(); if (!chat) renderLog(); };
 log.addEventListener('click', (e) => {
   const a = e.target.closest('a');

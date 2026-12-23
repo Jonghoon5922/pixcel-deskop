@@ -55,6 +55,7 @@ await new Promise((r) => site.listen(0, '127.0.0.1', r));
 const siteUrl = `http://127.0.0.1:${site.address().port}/`;
 const llm = await fakeLlm((b) => {
   const last = b.messages.at(-1);
+  if (b.messages[0].content.includes('대화 기록을 요약하는 도우미')) return { text: '요약: 국내 출장 규정을 물었다' };
   if (b.tools?.[0].function.name === 'get_office_code') return { calls: [['get_office_code', { office: '서울' }]] };
   if (last.content?.includes('"확인"')) return { text: '확인' };
   const asked = b.messages.findLast((m) => m.role === 'user').content;
@@ -326,6 +327,15 @@ try {
   // 파일을 만들고 고치고 명령을 실행하는 도구는 승인을 받고, 훅에는 Claude Code 이름으로 나간다
   await js(`[...document.querySelectorAll('.chat .open')].find((b) => b.textContent.includes('국내')).click()`);
   await until(`document.querySelectorAll('.user').length === 3`, '폴더를 쓴 대화 열기');
+  // 대화 요약: 앞의 대화를 요약해 두고, 화면의 메시지는 그대로 둔다. 다시 열어도 요약한 자리가 보인다
+  await until(`!document.getElementById('compact').hidden`, '대화 요약 단추');
+  await click('#compact');
+  await until(`document.querySelector('.compact-note')`, '대화 요약');
+  assert.equal(await js(`document.querySelector('.compact-note .compact-body').textContent`), '요약: 국내 출장 규정을 물었다');
+  assert.equal(await js(`document.querySelectorAll('.user').length`), 3);
+  await js(`[...document.querySelectorAll('.chat .open')].find((b) => b.textContent.includes('국내')).click()`);
+  await until(`document.querySelectorAll('.user').length === 3 && document.querySelector('.compact-note')`, '요약한 대화 다시 열기');
+  assert.ok(await js(`document.querySelector('.compact-note').nextElementSibling?.classList.contains('user')`), '요약한 자리는 남긴 질문 바로 앞이다');
   await click('#new-chat');
   await until(`!document.getElementById('folder-off').hidden`, '폴더 다시 쓰기');
   await type('input', '회의 메모 파일을 만들어 줘');

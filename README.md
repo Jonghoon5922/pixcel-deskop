@@ -122,6 +122,17 @@ vllm serve <모델> --enable-auto-tool-choice --tool-call-parser <파서>
 - 문맥 길이에 맞춰 넣는 양을 줄인다. 지침은 문맥의 약 15%, 기억은 약 8%까지 넣고, 넘치면 먼 위 폴더의 지침과 오래된 기억부터 뺀다.
 - 기억을 끄려면 **도구와 훅**에서 "기억 남기기·지우기"를 **사용 안 함**으로 바꾼다. 그러면 기억을 대화에 넣지도 않는다.
 
+## 긴 대화 요약
+
+대화가 길어져 모델의 문맥 길이에 가까워지면 앞부분을 모델에게 요약시키고, 그다음부터는 요약과 최근 대화만 보낸다(`src/core/compact.js`). 문맥이 짧은 로컬 모델에서도 긴 대화를 이어 갈 수 있게 하기 위해서다.
+
+- **자동 요약:** 질문을 보낼 때, 요약 뒤의 최근 대화가 문맥 길이의 45%를 넘으면 먼저 요약한다. 최근 대화는 문맥의 약 20% 안에서 질문 단위로 남기고, 방금 보낸 질문은 늘 남긴다. 어림값보다 실제 대화가 길어 서버가 "문맥 길이를 넘었다"고 거절해도 요약하고 한 번 더 보낸다.
+- **직접 요약:** 데스크탑은 창 위쪽의 **대화 요약**, CLI는 `/compact [챙길 내용]`이다.
+- 요약에는 사용자의 요청, 결정과 선호, 확인한 사실(경로, 이름, 수치), 바꾼 파일과 실행한 일, 남은 일을 담게 한다. 앞부분이 한 번에 들어가지 않으면 나누어 차례로 요약을 고쳐 쓴다. 이미 요약한 대화를 다시 요약하면 앞 요약과 그 뒤의 대화를 합쳐 새로 쓴다.
+- 화면과 대화 파일에는 원래 메시지를 모두 남긴다. 요약은 대화 JSON의 `compact`(`summary`, `upto`: 요약에 들어간 메시지 수, `at`, `count`)에 두고, 시스템 프롬프트 끝에 `<conversation-summary>`로 붙인다. 데스크탑은 요약한 자리에 접힌 줄을 두어 요약 내용을 펼쳐 볼 수 있게 한다.
+- 요약하기 전에 `PreCompact` 훅(`trigger`: `auto`|`manual`, `custom_instructions`)을 보낸다. 훅이 막으면 요약하지 않는다. 자동 요약이 실패하면 예전처럼 오래된 메시지를 빼고 이어 간다.
+- 자동 요약을 끄려면 `settings.json`에 `"autoCompact": false`를 넣는다. 문맥 길이 초과로 거절된 경우의 요약과 직접 요약은 그대로 된다.
+
 ## 스킬
 
 형식은 Agent Skills(Claude Code의 스킬)와 같다. 스킬 하나는 `SKILL.md`가 든 폴더다.
@@ -221,6 +232,7 @@ PixelCrew의 **[+ 새 세션] → 픽셀**과 끝난 대화의 **이어서 하�
 | `Stop` | 답변을 마쳤을 때 | `stop_hook_active`, `pixel_usage` |
 | `SubagentStart` | 하위 에이전트가 시작할 때 | `agent_id`, `agent_type` |
 | `SubagentStop` | 하위 에이전트가 끝날 때 | `agent_id`, `agent_type`, `stop_hook_active` |
+| `PreCompact` | 긴 대화를 요약하기 전. matcher는 `auto`·`manual` | `trigger`, `custom_instructions` |
 | `SessionEnd` | 대화를 지우거나 앱을 끌 때 | `reason` (`clear`, `prompt_input_exit`) |
 
 - 공통 값: `hook_event_name`, `session_id`(대화 ID), `transcript_path`(대화 JSON 파일), `cwd`(연 폴더, 없으면 홈 폴더), `permission_mode`, `app`(`"pixel-desktop"`, CLI는 `"pixel-cli"`), `model`, `ts`(보낸 시각, 밀리초)
@@ -265,6 +277,7 @@ pixel -p "질문"                답만 출력하고 끝낸다. 표준 입력으
 pixel -c / -r <ID 앞부분>      이 폴더의 마지막 대화 / 그 대화를 이어 간다
 pixel -m <연결 이름|모델명>     다른 연결로 답한다
 pixel list [--json]            대화 목록
+/compact [챙길 내용]            (대화형에서) 앞의 대화를 요약해 문맥을 비운다
 pixel --output-format json     -p 결과를 JSON 하나로({session_id, status, text, usage, error})
 pixel --input-format stream-json --output-format stream-json
                                다른 프로그램이 띄워 JSON 줄로 주고받는다
@@ -275,7 +288,7 @@ pixel --input-format stream-json --output-format stream-json
 - 같은 대화를 데스크탑과 CLI에서 동시에 답하지 않도록, 답하는 동안 `conversations\<ID>.lock`(pid, 앱)을 둔다. 잠근 프로그램이 죽었으면 잠금을 무시한다. 데스크탑은 목록을 볼 때 바뀐 대화 파일만 다시 읽고, CLI가 이어 쓴 대화를 열면 다시 읽는다.
 - 훅에는 `app: "pixel-cli"`와 환경 변수 `PIXEL_CLI=1`이 더해진다.
 - 대화형 화면(`src/cli/ui.js`): Claude Code처럼 간결하게 그린다. 시작 상자(모델, 폴더), 입력 칸 위의 가는 선, 보낸 질문의 옅은 바탕 띠, `● 도구(대상)`·`⎿ 결과` 줄을 쓰고, 색은 앱과 같은 계열(비니 주황, 작업복 파랑을 어두운 배경에 맞게 밝힌 값)이다. 답은 줄 단위로 모아 마크다운(제목, 굵게, 인라인 코드, 목록, 인용, 표, 코드 블록)을 터미널 모양으로 바꾼다. 답하는 동안 맨 아래 한 줄에 진행 표시를 두고, 생각 과정은 한 줄로 접는다(`/think`로 펼침). 색은 트루컬러 → 16색 → 없음 순으로 터미널에 맞추고 `NO_COLOR`를 따른다. `-p`와 stream-json 출력은 바꾸지 않는다.
-- stream-json 입력: `{"type":"user","text":"..."}`, `{"type":"approval","id":"...","answer":"once|always|deny"}`, `{"type":"interrupt"}`. 출력: 처음에 `init`(버전, 연결, 모델, 폴더), 이후 실행기의 이벤트(`delta`, `message`, `tool-start`, `tool-end`, `sub-step`, `context`, `skill`)와 `approval`, `approval-end`, `end`, `error`를 한 줄에 하나씩 보내고, 줄마다 `session_id`를 붙인다. 표준 입력이 닫히면 하던 답을 마치고 끝낸다.
+- stream-json 입력: `{"type":"user","text":"..."}`, `{"type":"approval","id":"...","answer":"once|always|deny"}`, `{"type":"interrupt"}`, `{"type":"compact","focus":"..."}`. 출력: 처음에 `init`(버전, 연결, 모델, 폴더), 이후 실행기의 이벤트(`delta`, `message`, `tool-start`, `tool-end`, `sub-step`, `context`, `skill`, `compact`(`phase`: `start`|`end`|`none`|`error`))와 `approval`, `approval-end`, `end`, `error`를 한 줄에 하나씩 보내고, 줄마다 `session_id`를 붙인다. 표준 입력이 닫히면 하던 답을 마치고 끝낸다.
 - 설치본: 앱이 켜질 때 `%APPDATA%\PixelDesktop\bin\pixel.cmd`를 지금 실행 파일 위치로 다시 쓴다. **도구와 훅** 창의 "터미널에서 pixel 명령 쓰기"를 켜야 그 폴더를 사용자 PATH에 넣는다(`src/core/userpath.js`, 레지스트리 값의 `%변수%`와 종류를 그대로 지킨다). `pixel.cmd`는 PC에 Node.js 22 이상이 있으면 그것으로, 없으면 `PixelDesktop.exe`의 Node 모드(`ELECTRON_RUN_AS_NODE`)로 실행한다. 앱 실행 파일은 콘솔 프로그램이 아니라서 키보드 입력을 받지 못하므로, Node가 없으면 `-p`와 stream-json만 쓸 수 있고 대화형은 안내 후 끝낸다. 일반 Node가 앱 파일을 읽을 수 있도록 설치본은 asar로 묶지 않는다.
 - 키: CLI는 DPAPI 형식만 푼다. 예전 판 키는 데스크탑을 한 번 켜면 옮겨진다.
 

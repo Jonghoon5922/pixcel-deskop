@@ -561,6 +561,27 @@ function registerIpc() {
 
   handle('stop', (id) => running.get(id)?.abort());
 
+  // 앞의 대화를 직접 요약한다. 요약하는 동안은 답하는 중과 같이 다룬다(멈추기 단추로 멈춘다)
+  handle('compact', async ({ id, focus } = {}) => {
+    const profile = activeProfile();
+    if (!profile) throw new Error('먼저 LLM을 연결해 주세요.');
+    if (running.has(id)) throw new Error('아직 답변을 작성하고 있습니다.');
+    const chat = getChat(id);
+    const release = store.lock(chat.id, 'pixel-desktop');
+    const ctl = new AbortController();
+    running.set(chat.id, ctl);
+    try {
+      const r = await ws.compact(chat, { profile, signal: ctl.signal, on: (e) => send('agent', { chat: chat.id, ...e }), trigger: 'manual', focus: String(focus || '') });
+      return r && { ...r, compact: chat.compact };
+    } catch (e) {
+      if (e.name === 'AbortError' || ctl.signal.aborted) return { stopped: true };
+      throw e;
+    } finally {
+      running.delete(chat.id);
+      release();
+    }
+  });
+
   handle('schedule-state', () => scheduleState());
   handle('schedule-save', async (draft) => {
     const old = schedules().find((x) => x.id === draft?.id) || null;

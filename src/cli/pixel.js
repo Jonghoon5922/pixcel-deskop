@@ -121,6 +121,9 @@ function approvalText(a) {
 // ---------- 대화형 화면 ----------
 
 /** 답변 하나를 그린다: 진행 표시, 생각 과정(접어서), 도구 줄, 마크다운 답, 끝난 뒤 시간·토큰 */
+/** 요약을 마쳤을 때 남기는 한 줄 */
+const compactLine = (e) => `${color('beanie', '✻')} ${soft(`앞의 대화(메시지 ${e.count}개)를 요약했습니다 · 약 ${Math.round(e.before / 1000)}k → ${Math.max(1, Math.round(e.after / 1000))}k 토큰`)}`;
+
 class TurnView {
   constructor(screen, { think = false, usage = null, contextTokens = 0 } = {}) {
     this.screen = screen;
@@ -221,6 +224,10 @@ class TurnView {
       const label = toolLabel(e.name, e.args, e.label);
       this.tools.get(e.parent)?.steps.push(label);
       this.status(label);
+    } else if (e.type === 'compact') {
+      if (e.phase === 'start') this.status('앞의 대화를 요약하는 중');
+      else if (e.phase === 'end') this.write(`${compactLine(e)}\n`);
+      else this.write(`${soft(`✦ 요약하지 못해 오래된 메시지를 빼고 이어 갑니다: ${e.error}`)}\n`);
     } else if (e.type === 'skill') {
       this.write(`${soft(`✦ 스킬 적용: ${e.name}`)}\n`);
     } else if (e.type === 'context') {
@@ -403,6 +410,29 @@ class Session {
     }
   }
 
+  /** 앞의 대화를 직접 요약한다(/compact). 요약할 것이 없으면 null */
+  async compact(focus = '') {
+    const release = this.ws.store.lock(this.chat.id, 'pixel-cli');
+    this.ctl = new AbortController();
+    try {
+      const r = await this.ws.compact(this.chat, {
+        profile: this.profile,
+        signal: this.ctl.signal,
+        trigger: 'manual',
+        focus,
+        on: (e) => {
+          this.emit(e);
+          if (e.type === 'compact' && e.phase === 'start' && this.format === 'text') this.screen.status('앞의 대화를 요약하는 중');
+        },
+      });
+      return r;
+    } finally {
+      this.screen.done();
+      this.ctl = null;
+      release();
+    }
+  }
+
   stop() {
     this.ctl?.abort();
   }
@@ -564,6 +594,15 @@ async function main(argv) {
           continue;
         }
         turn = sendOne(msg.text).catch((e) => session.emit({ type: 'error', error: e.message }));
+      } else if (msg.type === 'compact') {
+        if (session.ctl) {
+          session.emit({ type: 'error', error: '아직 답변을 작성하고 있습니다.' });
+          continue;
+        }
+        turn = session.compact(String(msg.focus || '')).then(
+          (r) => { if (!r) session.emit({ type: 'compact', phase: 'none', trigger: 'manual' }); },
+          (e) => session.emit({ type: 'compact', phase: 'error', trigger: 'manual', error: e.message }),
+        );
       } else if (msg.type === 'approval') session.answer(msg.id, msg.answer);
       else if (msg.type === 'interrupt') session.stop();
       else session.emit({ type: 'error', error: `모르는 type: ${msg.type}` });
@@ -630,18 +669,28 @@ async function main(argv) {
       const rows = [
         ['/new', '새 대화를 시작합니다'],
         ['/model [이름]', '연결을 보거나 바꿉니다'],
+        ['/compact [내용]', '앞의 대화를 요약해 문맥을 비웁니다'],
         ['/think', `생각 과정을 ${session.think ? '접습니다' : '펼쳐 보입니다'}`],
         ['/<스킬> 할 일', '스킬을 골라 시킵니다'],
         ['/exit', '끝냅니다'],
         ['Ctrl+C', '답변을 멈춥니다(두 번 누르면 끝냅니다)'],
         ['줄 끝 \\', '다음 줄로 이어 씁니다'],
       ];
-      out(`\n${rows.map(([k, v]) => `  ${color('beanie', k.padEnd(14))}${v}`).join('\n')}\n\n`);
+      out(`\n${rows.map(([k, v]) => `  ${color('beanie', k.padEnd(16))}${v}`).join('\n')}\n\n`);
       continue;
     }
     if (t === '/think') {
       session.think = !session.think;
       out(`  ${color('beanie', '✻')} ${soft(session.think ? '생각 과정을 펼쳐 보입니다.' : '생각 과정을 한 줄로 접습니다.')}\n\n`);
+      continue;
+    }
+    if (t === '/compact' || t.startsWith('/compact ')) {
+      try {
+        const r = await session.compact(t.slice(8).trim());
+        out(r ? `  ${compactLine(r)}\n\n` : `  ${soft('요약할 만큼 앞의 대화가 없습니다.')}\n\n`);
+      } catch (e) {
+        out(`  ${e.name === 'AbortError' ? soft('요약을 멈췄습니다.') : color('bad', `✕ 요약하지 못했습니다: ${e.message}`)}\n\n`);
+      }
       continue;
     }
     if (t === '/new') {

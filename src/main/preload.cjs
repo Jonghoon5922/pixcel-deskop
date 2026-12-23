@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('pixel', {
   foldGroup: call('fold-group'),
   send: call('send'),
   stop: call('stop'),
+  compact: call('compact'),
   openLink: call('open-link'),
   approve: call('approve'),
   mcpState: call('mcp-state'),

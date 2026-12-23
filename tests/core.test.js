@@ -1,5 +1,6 @@
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -1226,4 +1227,112 @@ test('브라우저: 실제 Edge·Chrome 을 창 없이 띄워 열고, 입력하�
     await new Promise((r) => setTimeout(r, 1000));
     await fs.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
   }
+});
+
+// ---------- 긴 대화 자동 요약 ----------
+
+const isSummaryReq = (b) => String(b.messages[0]?.content || '').includes('대화 기록을 요약하는 도우미');
+/** 질문과 답이 n번 오간 대화. 답은 길게 만든다 */
+const longChat = (n, size = 900) => {
+  const messages = [];
+  for (let i = 1; i <= n; i++) messages.push({ role: 'user', content: `질문 ${i}` }, { role: 'assistant', content: `답 ${i} ${'가'.repeat(size)}` });
+  return { id: crypto.randomUUID(), title: 't', created: Date.now(), messages, folder: null };
+};
+
+test('요약: 질문 앞에서만 자르고, 마지막 질문부터는 늘 남긴다', async () => {
+  const { cutPoint } = await import('../src/core/compact.js');
+  const ms = longChat(4).messages; // 0 u,1 a,2 u,3 a,4 u,5 a,6 u,7 a
+  assert.equal(cutPoint(ms, 0, 0), 6);
+  assert.equal(cutPoint(ms, 0, 2000), 4);
+  assert.equal(cutPoint(ms, 0, 1e9), 2);
+  assert.equal(cutPoint(ms, 6, 0), -1);
+  // 도구 결과 사이에서는 자르지 않는다
+  const tools = [{ role: 'user', content: 'a' }, { role: 'assistant', content: '', tool_calls: [{ id: 'x', function: { name: 'list_files', arguments: '{}' } }] }, { role: 'tool', tool_call_id: 'x', content: 'r'.repeat(5000) }, { role: 'assistant', content: 'b' }, { role: 'user', content: 'c' }];
+  assert.equal(cutPoint(tools, 0, 0), 4);
+});
+
+test('요약: 앞부분이 길면 나누어 요약하고, 요약과 최근 대화만 모델에 보낸다', async () => {
+  const { compactChat, tailCost } = await import('../src/core/compact.js');
+  let n = 0;
+  await withLlm((b) => {
+    if (isSummaryReq(b)) return { reasoning: '정리하자', text: `요약${++n}` };
+    return { text: '이어서 답합니다' };
+  }, async (s, client) => {
+    const chat = longChat(10);
+    chat.messages.push({ role: 'user', content: '질문 11' });
+    const before = tailCost(chat);
+    const r = await compactChat(chat, { client, caps: CAPS, contextTokens: 4096 });
+    assert.ok(r && r.before === before && r.after < before);
+    assert.ok(n >= 2, '한 번에 들어가지 않는 앞부분은 나누어 요약한다');
+    assert.equal(chat.compact.summary, `요약${n}`);
+    assert.equal(chat.messages[chat.compact.upto].role, 'user');
+    // 두 번째 요청부터는 앞 요약을 넣어 고쳐 쓴다
+    assert.ok(s.requests[1].body.messages[1].content.includes('요약1'));
+    // 이어서 답할 때: 시스템 프롬프트에 요약, 메시지는 upto 부터
+    const r2 = await runAgent({ client, caps: CAPS, history: chat.messages, root: null, contextTokens: 4096, from: chat.compact.upto, summary: chat.compact.summary });
+    assert.equal(r2.status, 'done');
+    const sent = s.requests.at(-1).body.messages;
+    assert.ok(sent[0].content.includes(`<conversation-summary>\n요약${n}`));
+    assert.ok(!JSON.stringify(sent).includes('질문 1"'));
+    assert.equal(sent.at(-1).content, '질문 11');
+  });
+});
+
+test('요약: 대화가 길면 답하기 전에 자동으로 요약하고, PreCompact 훅이 막으면 요약하지 않는다', async () => {
+  const { Workspace } = await import('../src/core/workspace.js');
+  const dir = path.join(base, 'ws-compact');
+  await fs.mkdir(dir, { recursive: true });
+  await withLlm((b) => (isSummaryReq(b) ? { text: '앞에서 숙박비 한도를 물었다' } : { text: '네' }), async (s) => {
+    const ws = new Workspace({ dir, app: 'pixel-cli' });
+    const profile = { id: 'p', name: 't', baseUrl: s.url, model: 'qwen-test', contextTokens: 4096, caps: { ...CAPS, tools: false } };
+    const chat = longChat(6);
+    chat.messages.push({ role: 'user', content: '이어서' });
+    const events = [];
+    const end = await ws.runTurn(chat, { profile, on: (e) => events.push(e) });
+    assert.equal(end.status, 'done');
+    const done = events.find((e) => e.type === 'compact' && e.phase === 'end');
+    assert.ok(done && done.trigger === 'auto' && done.count > 0);
+    assert.ok(s.requests.at(-1).body.messages[0].content.includes('앞에서 숙박비 한도를 물었다'));
+    assert.equal(ws.store.load(chat.id).compact.upto, chat.compact.upto);
+    // 짧으면 요약하지 않는다
+    const short = longChat(1, 10);
+    short.messages.push({ role: 'user', content: '또' });
+    const ev2 = [];
+    await ws.runTurn(short, { profile, on: (e) => ev2.push(e) });
+    assert.ok(!ev2.some((e) => e.type === 'compact'));
+    // PreCompact 훅(종료 코드 2)이 막는다. 직접 요약은 오류, 자동 요약은 건너뛴다
+    await fs.writeFile(path.join(dir, 'hooks.json'), JSON.stringify({ hooks: { PreCompact: [{ matcher: 'manual|auto', hooks: [{ type: 'command', command: 'node -e "process.stderr.write(\'no\');process.exit(2)"' }] }] } }));
+    const third = longChat(6);
+    await assert.rejects(ws.compact(third, { profile, trigger: 'manual' }), /훅이 요약을 막았습니다: no/);
+    third.messages.push({ role: 'user', content: '이어서' });
+    const ev3 = [];
+    assert.equal((await ws.runTurn(third, { profile, on: (e) => ev3.push(e) })).status, 'done');
+    assert.ok(!third.compact && ev3.some((e) => e.type === 'compact' && e.phase === 'error'));
+    await ws.close?.();
+  });
+});
+
+test('요약: 서버가 문맥 길이 초과로 거절하면 요약하고 한 번 더 보낸다', async () => {
+  const { Workspace } = await import('../src/core/workspace.js');
+  const dir = path.join(base, 'ws-compact2');
+  await fs.mkdir(dir, { recursive: true });
+  let refused = 0;
+  await withLlm((b) => {
+    if (isSummaryReq(b)) return { text: '요약' };
+    if (!b.messages[0].content.includes('<conversation-summary>')) {
+      refused++;
+      return { status: 400, error: "This model's maximum context length is 4096 tokens." };
+    }
+    return { text: '네' };
+  }, async (s) => {
+    const ws = new Workspace({ dir, app: 'pixel-cli' });
+    // 어림값으로는 짧아 미리 요약하지 않는 대화
+    const chat = longChat(3, 50);
+    chat.messages.push({ role: 'user', content: '이어서' });
+    const end = await ws.runTurn(chat, { profile: { id: 'p', name: 't', baseUrl: s.url, model: 'qwen-test', contextTokens: 32768, caps: { ...CAPS, tools: false } } });
+    assert.equal(end.status, 'done');
+    assert.equal(refused, 1);
+    assert.equal(chat.messages.at(-1).content, '네');
+    await ws.close?.();
+  });
 });
