@@ -1,6 +1,6 @@
 {
   "name": "pixel-desktop",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "private": true,
   "description": "픽셀 데스크탑: LLM을 골라 쓰는 개인용 데스크톱 에이전트",
   "type": "module",
