@@ -244,6 +244,44 @@ try {
   assert.match(await js(`document.getElementById('url-note').textContent`), /키를 다시/);
   await js(`document.getElementById('cancel').click()`);
 
+  // 연결 설정의 요약 기준과 문맥 길이. 서버 값(32768)과 다르면 맞출지 묻는다
+  const saveServer = async (ctx, at) => {
+    await click('#server');
+    await type('f-ctx', String(ctx));
+    await type('f-compact-at', String(at));
+    await click('#save');
+    await until(`!document.getElementById('settings').open`, '연결 저장');
+  };
+  await saveServer(16384, 60);
+  await until(`!document.getElementById('ctx-alert').hidden`, '문맥 길이 어긋남 알림');
+  assert.match(await js(`document.getElementById('ctx-alert').textContent`), /서버의 문맥 길이\(32,768\)[\s\S]*\(16,384\)/);
+  await shot('7a-문맥알림');
+  await click('#ctx-alert .btn.primary');
+  await until(`document.getElementById('ctx-alert').hidden`, '서버 값에 맞추기');
+  let prof = JSON.parse(await fs.readFile(path.join(data, 'settings.json'), 'utf8')).profiles[0];
+  assert.equal(prof.contextTokens, 32768);
+  assert.equal(prof.compactAt, 60);
+  assert.equal(prof.autoCompact, true);
+  await saveServer(16384, '');
+  await until(`!document.getElementById('ctx-alert').hidden`, '다시 어긋남 알림');
+  await click('#ctx-alert .quiet');
+  await until(`document.getElementById('ctx-alert').hidden`, '그대로 두기');
+  prof = JSON.parse(await fs.readFile(path.join(data, 'settings.json'), 'utf8')).profiles[0];
+  assert.equal(prof.contextTokens, 16384);
+  assert.equal(prof.compactAt, null, '비우면 기본값(45%)을 쓴다');
+  await js(`window.pixel.contextCheck()`);
+  await sleep(300);
+  assert.ok(await js(`document.getElementById('ctx-alert').hidden`), '그대로 두기로 한 값은 다시 묻지 않는다');
+  await click('#server');
+  assert.equal(await js(`document.getElementById('f-compact-at').placeholder`), '45 (기본)');
+  await type('f-compact-at', '95');
+  assert.equal(await js(`document.getElementById('f-compact-at').checkValidity()`), false, '20~90 밖의 값은 저장하지 않는다');
+  await assert.rejects(js(`window.pixel.saveProfile({ id: 'x', kind: 'openai', baseUrl: 'http://127.0.0.1:1/v1', model: 'm', compactAt: 95 }).then((r) => { if (r.error) throw new Error(r.error); })`), /20에서 90 사이/);
+  await type('f-ctx', '32768');
+  await type('f-compact-at', '');
+  await click('#save');
+  await until(`!document.getElementById('settings').open`, '연결 되돌리기');
+
   // MCP 서버를 붙여 넣어 등록하고, 승인한 뒤에만 실행되는지 본다
   const mcpConfig = JSON.stringify({ mcpServers: { fake: { command: process.execPath, args: [fileURLToPath(new URL('fake-mcp.js', import.meta.url))], env: { SECRET_TOKEN: 'mcp-secret-value' } } } });
   await click('#tools');

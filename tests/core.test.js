@@ -1239,6 +1239,29 @@ const longChat = (n, size = 900) => {
   return { id: crypto.randomUUID(), title: 't', created: Date.now(), messages, folder: null };
 };
 
+test('모델 목록에서 문맥 길이를 읽는다: vLLM 의 max_model_len, llama.cpp 의 /props 슬롯 길이(없으면 meta.n_ctx)', async () => {
+  await withLlm(() => ({ text: '' }), async (s, client) => {
+    assert.deepEqual(await client.listModels(), [{ id: 'qwen-test', contextTokens: 32768 }]);
+  });
+  await withLlm(() => ({ text: '' }), async (s, client) => {
+    assert.deepEqual(await client.listModels(), [{ id: 'gguf', contextTokens: 524288 }], '/props 가 없으면 meta.n_ctx');
+  }, { models: [{ id: 'gguf', owned_by: 'llamacpp', meta: { n_ctx: 524288 } }] });
+  const props = http.createServer((req, res) => {
+    const json = (v) => res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(v));
+    if (req.url === '/v1/models') return json({ data: [{ id: 'gguf', owned_by: 'llamacpp', meta: { n_ctx: 131072 } }] });
+    if (req.url === '/props') return json({ default_generation_settings: { n_ctx: 32768 }, total_slots: 4 });
+    res.writeHead(404).end();
+  });
+  await new Promise((r) => props.listen(0, '127.0.0.1', r));
+  try {
+    const c = new LlmClient({ baseUrl: `http://127.0.0.1:${props.address().port}/v1`, model: '' });
+    assert.deepEqual(await c.listModels(), [{ id: 'gguf', contextTokens: 32768 }], '슬롯 하나의 길이를 쓴다');
+  } finally {
+    props.closeAllConnections();
+    await new Promise((r) => props.close(r));
+  }
+});
+
 test('요약: 질문 앞에서만 자르고, 마지막 질문부터는 늘 남긴다', async () => {
   const { cutPoint } = await import('../src/core/compact.js');
   const ms = longChat(4).messages; // 0 u,1 a,2 u,3 a,4 u,5 a,6 u,7 a
@@ -1309,6 +1332,30 @@ test('요약: 대화가 길면 답하기 전에 자동으로 요약하고, PreCo
     assert.equal((await ws.runTurn(third, { profile, on: (e) => ev3.push(e) })).status, 'done');
     assert.ok(!third.compact && ev3.some((e) => e.type === 'compact' && e.phase === 'error'));
     await ws.close?.();
+  });
+});
+
+test('요약: 연결 설정의 기준을 따르고, 값이 없으면 45%, 끄면 자동 요약하지 않는다', async () => {
+  const { compactPolicy } = await import('../src/core/compact.js');
+  assert.deepEqual(compactPolicy({}), { auto: true, at: 0.45 });
+  assert.deepEqual(compactPolicy({ compactAt: 70 }), { auto: true, at: 0.7 });
+  assert.deepEqual(compactPolicy({ compactAt: null, autoCompact: false }), { auto: false, at: 0.45 });
+  assert.deepEqual(compactPolicy({ compactAt: 5 }), { auto: true, at: 0.45 });
+  const { Workspace } = await import('../src/core/workspace.js');
+  const dir = path.join(base, 'ws-compact3');
+  await fs.mkdir(dir, { recursive: true });
+  await withLlm((b) => (isSummaryReq(b) ? { text: '요약' } : { text: '네' }), async (s) => {
+    const ws = new Workspace({ dir, app: 'pixel-cli' });
+    const base0 = { id: 'p', name: 't', baseUrl: s.url, model: 'qwen-test', contextTokens: 4096, caps: { ...CAPS, tools: false } };
+    const turn = async (profile) => {
+      const chat = longChat(3, 700); // 약 2,200 토큰: 4096 의 45% 는 넘고 60% 는 넘지 않는다
+      chat.messages.push({ role: 'user', content: '이어서' });
+      await ws.runTurn(chat, { profile });
+      return Boolean(chat.compact);
+    };
+    assert.equal(await turn(base0), true);
+    assert.equal(await turn({ ...base0, compactAt: 60 }), false);
+    assert.equal(await turn({ ...base0, autoCompact: false }), false);
   });
 });
 

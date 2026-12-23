@@ -142,7 +142,7 @@ export class LlmClient {
       if (this.apiKey) headers.Authorization = `Bearer ${this.apiKey}`;
       // 리다이렉트를 따라가면 대화와 키가 등록하지 않은 서버로 갈 수 있다
       const fetch = this.fetch;
-      const res = await fetch(this.baseUrl + path, { ...init, headers, signal: ctl.signal, redirect: 'error' });
+      const res = await fetch(/^https?:/.test(path) ? path : this.baseUrl + path, { ...init, headers, signal: ctl.signal, redirect: 'error' });
       if (!res.ok) throw httpError(res.status, await res.text());
       return await use(res, touch);
     } catch (e) {
@@ -161,8 +161,16 @@ export class LlmClient {
     return this.#request('/models', { method: 'GET' }, signal, async (res) => {
       const j = await res.json().catch(() => null);
       if (!Array.isArray(j?.data)) throw new LlmError('bad-response', '모델 목록이 OpenAI 호환 형식이 아닙니다.');
-      // max_model_len 은 vLLM 이 알려 주는 문맥 길이다
-      return j.data.map((m) => ({ id: String(m.id), contextTokens: Number(m.max_model_len) || null }));
+      // 문맥 길이: vLLM 은 max_model_len 으로 알려 준다. llama.cpp 서버는 meta.n_ctx(전체)를 주고, 대화 하나(슬롯)가 쓸 수 있는 길이는 /props 에 있다
+      return j.data.map((m) => ({ id: String(m.id), contextTokens: Number(m.max_model_len) || null, nCtx: Number(m.meta?.n_ctx) || null }));
+    }).then(async (list) => {
+      if (list.some((m) => !m.contextTokens && m.nCtx)) {
+        const slot = /\/v1$/.test(this.baseUrl)
+          ? await this.#request(`${this.baseUrl.slice(0, -3)}/props`, { method: 'GET' }, signal, async (res) => Number((await res.json().catch(() => null))?.default_generation_settings?.n_ctx) || null).catch(() => null)
+          : null;
+        for (const m of list) if (!m.contextTokens && m.nCtx) m.contextTokens = slot || m.nCtx;
+      }
+      return list.map(({ id, contextTokens }) => ({ id, contextTokens }));
     });
   }
 

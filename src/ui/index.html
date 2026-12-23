@@ -32,6 +32,7 @@
     <section id="log" aria-live="polite"></section>
 
     <div id="dock">
+      <div id="ctx-alert" class="ctx-alert" role="alert" hidden></div>
       <div id="stage">
         <canvas id="crew" aria-hidden="true"></canvas>
         <p id="status" role="status"></p>
@@ -77,6 +78,17 @@
         <div>
           <label for="f-name">표시 이름 <small>선택</small></label>
           <input id="f-name">
+        </div>
+      </div>
+
+      <div class="cols">
+        <div>
+          <label for="f-autocompact">긴 대화 요약</label>
+          <label class="check compact-check" title="대화가 길어지면 앞부분을 요약하고 이어 갑니다"><input id="f-autocompact" type="checkbox" checked> <span>자동으로 요약하기</span></label>
+        </div>
+        <div>
+          <label for="f-compact-at">요약 시작 기준 <small>문맥의 %</small></label>
+          <input id="f-compact-at" type="number" min="20" max="90" step="1" placeholder="45 (기본)">
         </div>
       </div>
 

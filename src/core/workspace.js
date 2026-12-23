@@ -15,7 +15,7 @@ import { loadInstructions, Memory } from './context.js';
 import { scanSkills, scanAgents, skillBody, slashOf } from './skills.js';
 import { isDpapi, unprotect } from './secret.js';
 import { Browser } from './browser.js';
-import { compactChat, cutPoint, tailCost, AUTO_AT } from './compact.js';
+import { compactChat, compactPolicy, cutPoint, tailCost } from './compact.js';
 
 /** 데스크탑 앱의 사용자 데이터 폴더(Electron 의 appData/PixelDesktop). PIXEL_DESKTOP_DATA 가 있으면 그것을 쓴다 */
 export function dataDir(env = process.env) {
@@ -338,9 +338,10 @@ export class Workspace {
    * 자동 요약이 실패하면 예전처럼 오래된 메시지를 빼고 이어 간다. 직접 요약이 실패하면 오류를 던진다.
    */
   async compact(chat, { profile, client, signal, on = () => {}, hook, trigger = 'manual', force = trigger === 'manual', focus = '' }) {
-    if (this.settings.autoCompact === false && trigger === 'auto' && !force) return null;
+    const policy = compactPolicy(profile);
+    if ((!policy.auto || this.settings.autoCompact === false) && !force) return null;
     const tokens = profile?.contextTokens || 32_768;
-    if (!force && tailCost(chat) < tokens * AUTO_AT) return null;
+    if (!force && tailCost(chat) < tokens * policy.at) return null;
     if (cutPoint(chat.messages, chat.compact?.upto || 0, Math.floor(tokens * 0.2)) < 0) return null;
     const pre = await (hook || this.hooksFor(chat, profile))('PreCompact', { trigger, custom_instructions: focus }, trigger);
     if (pre.block || pre.stop) {

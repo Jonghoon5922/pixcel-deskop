@@ -124,6 +124,29 @@ async function keyFor(draft) {
 const chromiumFetch = (url, init) => net.fetch(url, { ...init, credentials: 'omit', cache: 'no-store' });
 const clientFor = (p, apiKey, idleMs) => ws.clientFor(p, apiKey, idleMs);
 
+// ---------- 문맥 길이 확인 ----------
+// 연결 설정의 문맥 길이를 따른다. 서버가 알려 주는 값(vLLM 의 max_model_len 등)과 다르면 화면에 알리고 맞출지 묻는다.
+// 서버를 --max-model-len 을 바꿔 다시 띄우면 저장한 값이 어긋나기 때문이다. 알려 주지 않는 서버는 확인하지 않는다.
+
+let ctxNotice = null; // { id, name, model, saved, server }
+
+async function checkContext() {
+  const p = activeProfile();
+  if (!p) return null;
+  try {
+    const list = await clientFor({ ...p, model: '' }, await ws.decryptKey(p), 10_000).listModels();
+    const server = list.find((m) => m.id === p.model)?.contextTokens;
+    const ignored = store.settings.ctxIgnored?.[p.id];
+    const now = activeProfile();
+    if (now?.id !== p.id) return null; // 확인하는 사이에 연결을 바꿨다
+    ctxNotice = server && server !== p.contextTokens && server !== ignored ? { id: p.id, name: p.name, model: p.model, saved: p.contextTokens, server } : null;
+  } catch {
+    ctxNotice = null; // 서버가 꺼져 있으면 알리지 않는다. 보낼 때 오류로 알게 된다
+  }
+  send('context-notice', ctxNotice);
+  return ctxNotice;
+}
+
 // ---------- MCP ----------
 
 const mcpConfigs = () => ws.mcpConfigs();
@@ -484,6 +507,12 @@ function registerIpc() {
     if (!model) throw new Error('모델명을 넣어 주세요.');
     const contextTokens = Math.round(Number(draft.contextTokens) || 32_768);
     if (contextTokens < 4096 || contextTokens > 2_000_000) throw new Error('문맥 길이는 4,096 이상이어야 합니다.');
+    const compactAtOf = (v) => {
+      if (v === '' || v === null || v === undefined) return null; // 비우면 기본값(45%)
+      const n = Math.round(Number(v));
+      if (!(n >= 20 && n <= 90)) throw new Error('요약 시작 기준은 20에서 90 사이의 % 값으로 넣어 주세요.');
+      return n;
+    };
     const apiKey = await keyFor(draft);
     const keyEnc = apiKey ? await seal(apiKey, '키') : undefined;
     const id = store.settings.profiles.some((p) => p.id === draft.id) ? draft.id : randomUUID();
@@ -496,17 +525,35 @@ function registerIpc() {
       contextTokens,
       keyEnc,
       caps: draft.caps || null,
+      autoCompact: draft.autoCompact !== false,
+      compactAt: compactAtOf(draft.compactAt),
     };
     const list = store.settings.profiles.filter((p) => p.id !== id);
     store.settings.profiles = [...list, profile];
     store.settings.activeProfile = id;
     store.saveSettings();
+    checkContext();
     return state();
   });
 
   handle('select-profile', (id) => {
     if (store.settings.profiles.some((p) => p.id === id)) store.settings.activeProfile = id;
     store.saveSettings();
+    checkContext();
+    return state();
+  });
+
+  handle('context-check', () => checkContext());
+  handle('context-notice', () => ctxNotice);
+  // 서버 값으로 맞추거나, 이 값은 묻지 않도록 기억한다
+  handle('context-answer', ({ id, apply } = {}) => {
+    const p = store.settings.profiles.find((x) => x.id === id);
+    if (!p || !ctxNotice || ctxNotice.id !== id) return state();
+    if (apply) p.contextTokens = ctxNotice.server;
+    else (store.settings.ctxIgnored ||= {})[id] = ctxNotice.server;
+    store.saveSettings();
+    ctxNotice = null;
+    send('context-notice', null);
     return state();
   });
 
@@ -850,6 +897,7 @@ else {
       return;
     }
     createWindow();
+    ready.then(() => checkContext());
     writeShim();
     syncSchedules().catch(() => {});
     startUpdates({ app, send });

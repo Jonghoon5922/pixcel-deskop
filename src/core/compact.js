@@ -3,7 +3,13 @@
 // upto 는 요약에 들어간 메시지 수다. chat.messages[upto] 부터가 모델에 그대로 가는 최근 대화다.
 import { estimate, messageCost } from './agent.js';
 
-export const AUTO_AT = 0.45; // 최근 대화가 문맥 길이의 이만큼을 넘으면 요약한다
+export const AUTO_AT = 0.45; // 최근 대화가 문맥 길이의 이만큼을 넘으면 요약한다(연결 설정에 값이 없을 때)
+
+/** 연결 설정의 요약 기준. compactAt(%) 이 있으면 그것을, 없으면 45% 를 쓴다. autoCompact 가 false 면 자동 요약을 하지 않는다 */
+export function compactPolicy(profile = {}) {
+  const pct = Number(profile.compactAt);
+  return { auto: profile.autoCompact !== false, at: pct >= 20 && pct <= 90 ? pct / 100 : AUTO_AT };
+}
 const KEEP = 0.2; // 요약하고 그대로 남길 최근 대화의 크기
 const TOOL_CHARS = 600; // 요약에 넘길 도구 결과의 최대 길이
 const TEXT_CHARS = 4000;
@@ -113,10 +119,10 @@ export async function summarize({ client, caps = {}, previous = '', messages, co
  * 대화를 요약해 chat.compact 를 고친다. force 면 크기와 관계없이 요약한다(직접 요약하기).
  * 돌려주는 값: null(요약할 것이 없음) | { count, before, after }
  */
-export async function compactChat(chat, { client, caps, contextTokens = 32_768, signal, force = false, focus = '' }) {
+export async function compactChat(chat, { client, caps, contextTokens = 32_768, signal, force = false, focus = '', at = AUTO_AT }) {
   const from = chat.compact?.upto || 0;
   const before = tailCost(chat);
-  if (!force && before < contextTokens * AUTO_AT) return null;
+  if (!force && before < contextTokens * at) return null;
   const cut = cutPoint(chat.messages, from, Math.floor(contextTokens * KEEP));
   if (cut < 0) return null;
   const summary = await summarize({ client, caps, previous: chat.compact?.summary || '', messages: chat.messages.slice(from, cut), contextTokens, signal, focus });

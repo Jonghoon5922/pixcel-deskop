@@ -695,7 +695,7 @@ const dlg = $('settings');
 let editing = null; // 고치는 중인 등록 정보. 새로 만들면 null
 let caps = null; // 지금 입력값으로 시험한 결과
 
-const draft = () => ({ id: editing?.id, kind: $('f-kind').value, baseUrl: $('f-url').value, apiKey: $('f-key').value, model: $('f-model').value.trim(), contextTokens: $('f-ctx').value, name: $('f-name').value, caps });
+const draft = () => ({ id: editing?.id, kind: $('f-kind').value, baseUrl: $('f-url').value, apiKey: $('f-key').value, model: $('f-model').value.trim(), contextTokens: $('f-ctx').value, name: $('f-name').value, autoCompact: $('f-autocompact').checked, compactAt: $('f-compact-at').value, caps });
 
 function result(text, kind = '') {
   $('result').hidden = !text;
@@ -733,6 +733,9 @@ function fill(p) {
   $('f-model').value = p?.model || '';
   $('f-ctx').value = p?.contextTokens || 32768;
   $('f-name').value = p?.name || '';
+  $('f-autocompact').checked = p?.autoCompact !== false;
+  $('f-compact-at').value = p?.compactAt || '';
+  $('f-compact-at').disabled = !$('f-autocompact').checked;
   $('model-list').replaceChildren();
   $('delete-profile').hidden = !p;
   showCaps(caps);
@@ -826,6 +829,7 @@ function setContext() {
   if (m?.contextTokens) $('f-ctx').value = m.contextTokens;
 }
 $('f-model').addEventListener('change', setContext);
+$('f-autocompact').addEventListener('change', () => { $('f-compact-at').disabled = !$('f-autocompact').checked; });
 
 const runProbe = async (ok) => {
   const c = await ask('probe', draft());
@@ -1045,6 +1049,26 @@ function renderUpdate(u) {
   b.title = `지금 버전 ${u.current}`;
 }
 window.pixel.onUpdate(renderUpdate);
+
+// 서버가 알려 준 문맥 길이가 연결 설정과 다르면 맞출지 묻는다
+function renderCtxNotice(n) {
+  const box = $('ctx-alert');
+  box.hidden = !n;
+  if (!n) return box.replaceChildren();
+  const ko = (v) => Number(v).toLocaleString('ko');
+  const apply = el('button', 'btn primary', `${ko(n.server)}로 맞추기`);
+  const keep = el('button', 'quiet', '그대로 두기');
+  const answer = (yes) => async () => {
+    state = await ask('contextAnswer', { id: n.id, apply: yes });
+    renderChrome();
+    if (yes) say(`문맥 길이를 ${ko(n.server)}로 맞췄습니다`, 'flag', 4000);
+  };
+  apply.onclick = answer(true);
+  keep.onclick = answer(false);
+  box.replaceChildren(el('span', '', `서버의 문맥 길이(${ko(n.server)})가 "${n.name}" 연결 설정(${ko(n.saved)})과 다릅니다. 서버 값에 맞출까요?`), apply, keep);
+}
+window.pixel.onContextNotice(renderCtxNotice);
+ask('contextNotice').then(renderCtxNotice, () => {});
 $('update').onclick = async () => {
   try {
     $('update').disabled = true;
