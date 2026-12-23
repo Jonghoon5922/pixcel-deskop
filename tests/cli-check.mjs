@@ -248,6 +248,16 @@ try {
   assert.match(r.stdout, /내보냈습니다: .+안녕 \(2\)\.md/, '있는 파일은 덮어쓰지 않는다');
   assert.match(await fs.readFile(path.join(work, '내 대화.md'), 'utf8'), /## 질문 1\n\n안녕\n\n안녕하세요, 픽셀입니다\./);
 
+  // 대화형 /rename: 저장 전 대화는 첫 질문과 함께, 저장한 대화는 바로 이름을 바꾼다
+  r = await run([], { input: '/rename\n/rename 인사 모음\n안녕\n/rename  두 번째   이름 \n/exit\n' });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /지금 이름: \(아직 없음\)/);
+  assert.match(r.stdout, /대화 이름을 바꿨습니다: 인사 모음/);
+  assert.match(r.stdout, /대화 이름을 바꿨습니다: 두 번째 이름/);
+  r = await run(['list']);
+  assert.match(r.stdout, /두 번째 이름/);
+  assert.doesNotMatch(r.stdout, /인사 모음/);
+
   console.log('CLI 점검 통과');
 } finally {
   await new Browser({ dir: path.join(data, 'browser'), headless: true }).quit().catch(() => {});

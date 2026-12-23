@@ -294,7 +294,8 @@ export class Workspace {
     chat.messages[idx] = prompt;
     // 요약이 이 질문이나 그 뒤를 담고 있으면 더는 맞지 않으므로 버린다(필요하면 답하기 전에 다시 요약한다)
     if (chat.compact && chat.compact.upto > idx) delete chat.compact;
-    if (turn === 0 && content) chat.title = content.replace(/\s+/g, ' ').slice(0, 40);
+    // 사용자가 직접 붙인 이름은 그대로 둔다
+    if (turn === 0 && content && !chat.named) chat.title = content.replace(/\s+/g, ' ').slice(0, 40);
     chat.lastError = undefined;
     return removed.flatMap((m) => m._attachments || []);
   }

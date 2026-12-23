@@ -1495,6 +1495,39 @@ test('다시 답하기: 그 질문 뒤를 지우고 새로 답하며, 고친 질
   });
 });
 
+// ---------- 대화 이름 바꾸기 ----------
+
+test('대화 이름 바꾸기: 목록 순서를 바꾸지 않고, 첫 질문을 고쳐도 붙인 이름을 지키며, 다른 프로그램이 답하는 중이면 막는다', async () => {
+  const { Store } = await import('../src/core/store.js');
+  const { Workspace } = await import('../src/core/workspace.js');
+  const dir = path.join(base, 'rename');
+  const store = new Store(dir);
+  const chat = { id: crypto.randomUUID(), title: '첫 질문', created: 1, messages: [{ role: 'user', content: '첫 질문' }, { role: 'assistant', content: '답' }] };
+  store.save(chat);
+  const before = store.list()[0].updated;
+  await new Promise((r) => setTimeout(r, 5));
+  assert.throws(() => store.rename(chat.id, '   '), /대화 이름을 입력해 주세요/);
+  const c = store.rename(chat.id, '  출장   규정 정리  ');
+  assert.equal(c.title, '출장 규정 정리');
+  assert.equal(store.list()[0].title, '출장 규정 정리');
+  assert.equal(store.list()[0].updated, before, '이름만 바꾸면 목록 순서가 그대로다');
+  assert.equal(store.load(chat.id).named, true);
+  assert.equal(store.search('출장')[0].role, 'title', '바꾼 이름으로 찾는다');
+  assert.ok(!(await fs.readdir(path.join(dir, 'conversations'))).some((f) => f.endsWith('.lock')), '잠금을 풀어 둔다');
+
+  const ws = new Workspace({ dir: path.join(base, 'rename-ws'), app: 'pixel-cli' });
+  ws.rewind(c, 0, '고친 첫 질문');
+  assert.equal(c.title, '출장 규정 정리', '붙인 이름은 첫 질문을 고쳐도 지킨다');
+  await ws.close?.();
+
+  // 다른 프로그램(살아 있는 다른 pid)이 잠가 두었으면 막는다
+  const lockFile = path.join(dir, 'conversations', `${chat.id}.lock`);
+  await fs.writeFile(lockFile, JSON.stringify({ pid: process.ppid, app: 'pixel-cli', at: Date.now() }));
+  assert.throws(() => store.rename(chat.id, '다른 이름'), /CLI\(pixel\)에서/);
+  assert.equal(store.load(chat.id).title, '출장 규정 정리');
+  await fs.rm(lockFile);
+});
+
 // ---------- 대화 찾기와 내보내기 ----------
 
 test('대화 찾기: 모든 낱말이 든 대화를 최근 순으로 찾고, 도구 결과와 훅 메시지는 보지 않는다', async () => {

@@ -56,9 +56,10 @@ nav .group:hover { color: var(--ink); }
 .chat:hover { background: color-mix(in srgb, var(--suit-wash) 60%, transparent); }
 .chat.on { background: var(--suit-wash); }
 .chat .open { flex: 1; min-width: 0; border: 0; background: none; text-align: left; padding: 6px 8px; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chat .del { border: 0; background: none; color: var(--soft); padding: 4px 0; width: 0; overflow: hidden; white-space: nowrap; font-size: 12px; }
-.chat:hover .del, .chat .del:focus-visible, .chat .del.sure { width: auto; padding-inline: 8px; }
+.chat .del, .chat .ren { border: 0; background: none; color: var(--soft); padding: 4px 0; width: 0; overflow: hidden; white-space: nowrap; font-size: 12px; }
+.chat:hover .del, .chat .del:focus-visible, .chat .del.sure, .chat:hover .ren, .chat .ren:focus-visible { width: auto; padding-inline: 6px; }
 .chat .del.sure { color: var(--bad); font-weight: 600; }
+.chat .rename { flex: 1; min-width: 0; margin: 2px 4px; padding: 4px 6px; border: 1px solid var(--beanie); border-radius: 2px; background: var(--paper); color: var(--ink); font: inherit; font-size: 14px; }
 .chat.busy .open::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 7px; background: var(--beanie); vertical-align: 2px; }
 .chat-search { margin-top: 10px; }
 .chat-search input { width: 100%; box-sizing: border-box; padding: 6px 9px; border: 1px solid var(--line); border-radius: 2px; background: var(--paper); color: var(--ink); font: inherit; font-size: 13px; }

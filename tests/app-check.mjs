@@ -564,6 +564,25 @@ try {
   assert.match(await fs.readFile(path.join(data, 'settings.json'), 'utf8'), /"chatGroup":\s*"folder"/);
   await click('#chats .group');
   await until(`document.querySelectorAll('#chats .chat').length === ${dated}`, '폴더 펼치기');
+
+  // 대화 이름 바꾸기: '이름'을 누르면 칸이 열리고, Esc 는 취소, Enter 는 저장. 목록 순서는 그대로다
+  const order = await js(`[...document.querySelectorAll('#chats .chat .open')].map((b) => b.textContent)`);
+  await js(`[...document.querySelectorAll('#chats .chat')].at(-1).querySelector('.ren').click()`);
+  await until(`document.activeElement?.classList.contains('rename')`, '이름 칸');
+  assert.equal(await js(`document.activeElement.value`), order.at(-1));
+  const key = (k) => js(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: '${k}', bubbles: true }))`);
+  await js(`document.activeElement.value = '취소할 이름'`);
+  await key('Escape');
+  await until(`!document.querySelector('#chats .rename')`, '이름 칸 닫기');
+  assert.deepEqual(await js(`[...document.querySelectorAll('#chats .chat .open')].map((b) => b.textContent)`), order, 'Esc 는 바꾸지 않는다');
+  await js(`[...document.querySelectorAll('#chats .chat')].at(-1).querySelector('.ren').click()`);
+  await until(`document.activeElement?.classList.contains('rename')`, '이름 칸 다시 열기');
+  await js(`document.activeElement.value = '  내가 붙인   이름 '`);
+  await shot('9c-이름바꾸기');
+  await key('Enter');
+  await until(`[...document.querySelectorAll('#chats .chat .open')].some((b) => b.textContent === '내가 붙인 이름')`, '바꾼 이름');
+  assert.deepEqual(await js(`[...document.querySelectorAll('#chats .chat .open')].map((b) => b.textContent)`), [...order.slice(0, -1), '내가 붙인 이름'], '목록 순서는 그대로다');
+  assert.match(await js(`document.getElementById('status').textContent`), /대화 이름을 바꿨습니다/);
   await click('#chat-sort [data-g="date"]');
   await until(`document.querySelector('#chats h3')`, '날짜별 목록');
 

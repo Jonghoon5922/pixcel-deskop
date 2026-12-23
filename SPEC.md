@@ -177,6 +177,7 @@ vLLM, Ollama, SGLang, llama.cpp, LM Studio와 OpenAI 호환 업체 API를 지원
 > 2026-12-23: 파일·이미지 첨부를 만들었다. 데스크탑은 ＋ 단추, 끌어 놓기, 붙여 넣기로, CLI는 `@경로`로 붙인다. 문서는 글을 뽑아 `<attachment>`로, 이미지는 `image_url`로 보내고(최근 두 질문만), 사본은 `attachments` 폴더에 둔다. 실제 모델(llama.cpp, muse-glimmer-1.5-30b)이 그림 속 영수증 금액과 붙인 docx의 숙박비 한도를 맞게 답하는 것을 확인했다(`tests/live-attach-check.mjs`).
 > 2026-12-23: 질문 고치기와 다시 답하기를 만들었다(`Workspace.rewind`). 고른 질문 뒤의 메시지와 그 첨부를 지우고 그 질문에 새로 답한다. 갈래는 남기지 않는다. 데스크탑은 질문의 **고치기**와 마지막 답의 **다시 답하기**, CLI는 `/retry`·`/edit`, stream-json은 `retry`·`edit`이다. 맞지 않게 된 요약은 버린다.
 > 2026-12-23: 대화 찾기와 내보내기를 만들었다(`src/core/history.js`, `Store.search`). 찾기는 제목·질문·답·첨부 이름에서 모든 낱말이 든 대화를 찾고(도구 결과·생각 과정 제외), 데스크탑은 왼쪽 위 찾기 칸(Ctrl+K)과 대화 안의 낱말 칠하기, CLI는 `pixel search`다. 내보내기는 Markdown 하나로 만들고(도구는 한 줄 요약, 생각 과정·도구 결과 원문 제외), 데스크탑 **내보내기**, CLI `pixel export`·`/export`로 쓴다.
+> 2026-12-23: 대화 이름 바꾸기를 만들었다(`Store.rename`). 데스크탑 목록의 **이름**, CLI `/rename`으로 바꾼다. 바꾼 대화는 `named`를 남겨 첫 질문을 고쳐도 이름을 지키고, 목록 순서(`updated`)는 바꾸지 않는다.
 
 | 단계 | 만드는 것 | 완료 기준 |
 |---|---|---|

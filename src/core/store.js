@@ -150,13 +150,34 @@ export class Store {
     return c;
   }
 
-  save(chat) {
-    chat.updated = Date.now();
+  /** touch: false 이면 마지막으로 쓴 시각을 바꾸지 않는다(이름만 바꿀 때 목록 순서가 바뀌지 않게) */
+  save(chat, { touch = true } = {}) {
+    if (touch || !chat.updated) chat.updated = Date.now();
     writeJson(this.file(chat.id), chat);
     this.index.set(chat.id, summary(chat));
     try {
       this.mtimes.set(chat.id, fs.statSync(this.file(chat.id)).mtimeMs);
     } catch { /* 저장 직후 지워졌다 */ }
+  }
+
+  /**
+   * 대화 이름을 바꾼다. 빈 이름은 받지 않는다. 다른 프로그램이 답하는 중이면 lock 이 오류를 던진다.
+   * chat 을 주면(이 프로그램이 들고 있는 대화) 그 객체를 고친다.
+   */
+  rename(id, title, { chat, app = 'pixel-desktop', locked = false } = {}) {
+    const name = String(title ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+    if (!name) throw new Error('대화 이름을 입력해 주세요.');
+    const release = locked ? () => {} : this.lock(id, app);
+    try {
+      const c = chat || this.load(id);
+      if (!c) throw new Error('대화를 찾을 수 없습니다.');
+      c.title = name;
+      c.named = true;
+      this.save(c, { touch: false });
+      return c;
+    } finally {
+      release();
+    }
   }
 
   remove(id) {

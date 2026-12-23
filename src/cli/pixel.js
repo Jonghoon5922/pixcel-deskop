@@ -42,7 +42,7 @@ const HELP = `PixelCli ${VERSION} — 픽셀 데스크탑의 터미널판
   -v, --version                 버전
   -h, --help                    이 도움말
 
-대화형 명령: /help, /new, /model [이름], /retry, /edit, /compact, /export [파일], /exit
+대화형 명령: /help, /new, /model [이름], /retry, /edit, /compact, /export [파일], /rename 이름, /exit
 설정·대화 기록 폴더: ${dataDir()}
 `;
 
@@ -794,6 +794,7 @@ async function main(argv) {
         ['/model [이름]', '연결을 보거나 바꿉니다'],
         ['/compact [내용]', '앞의 대화를 요약해 문맥을 비웁니다'],
         ['/export [파일]', '이 대화를 Markdown 파일로 저장합니다'],
+        ['/rename 이름', '이 대화의 이름을 바꿉니다'],
         ['/retry', '마지막 질문에 답을 새로 받습니다'],
         ['/edit 새 질문', '마지막 질문을 고쳐서 다시 보냅니다'],
         ['/think', `생각 과정을 ${session.think ? '접습니다' : '펼쳐 보입니다'}`],
@@ -851,6 +852,21 @@ async function main(argv) {
         out(`  ${color('good', '●')} ${soft(`내보냈습니다: ${where}`)}\n\n`);
       } catch (e) {
         out(`  ${color('bad', `✕ 내보내지 못했습니다: ${e.message}`)}\n\n`);
+      }
+      continue;
+    }
+    if (t === '/rename' || t.startsWith('/rename ')) {
+      const name = t.slice(7).replace(/\s+/g, ' ').trim();
+      if (!name) {
+        out(`  ${soft(`지금 이름: ${session.chat.title || '(아직 없음)'}  · 바꾸려면 /rename 새 이름`)}\n\n`);
+        continue;
+      }
+      try {
+        if (session.chat.messages.length) session.ws.store.rename(session.chat.id, name, { chat: session.chat, app: 'pixel-cli' });
+        else Object.assign(session.chat, { title: name.slice(0, 80), named: true }); // 아직 저장 전인 대화는 첫 질문과 함께 저장된다
+        out(`  ${color('good', '●')} ${soft(`대화 이름을 바꿨습니다: ${session.chat.title}`)}\n\n`);
+      } catch (e) {
+        out(`  ${color('bad', `✕ ${e.message}`)}\n\n`);
       }
       continue;
     }

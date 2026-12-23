@@ -411,6 +411,10 @@ function chatRow(c) {
   const open = el('button', 'open', c.title);
   open.title = c.title;
   open.onclick = () => openChat(c.id);
+  const ren = el('button', 'ren', '이름');
+  ren.title = '이 대화의 이름을 바꿉니다';
+  ren.setAttribute('aria-label', `${c.title} 이름 바꾸기`);
+  ren.onclick = () => renameRow(row, c);
   const del = el('button', 'del', '삭제');
   del.setAttribute('aria-label', `${c.title} 삭제`);
   del.onclick = async () => {
@@ -425,8 +429,47 @@ function chatRow(c) {
     if (chat?.id === c.id) newChat();
     else renderChrome();
   };
-  row.append(open, del);
+  row.append(open, ren, del);
   return row;
+}
+
+/** 목록의 한 줄을 이름 칸으로 바꾼다. Enter·칸 밖 누르기는 저장, Esc 는 취소 */
+let renaming = null; // 이름을 고치고 있는 대화 ID
+
+function renameRow(row, c) {
+  if (renaming) return;
+  renaming = c.id;
+  const input = el('input', 'rename');
+  input.value = c.title;
+  input.maxLength = 80;
+  input.setAttribute('aria-label', '대화 이름');
+  row.classList.add('renaming');
+  row.replaceChildren(input);
+  let done = false;
+  const finish = async (save) => {
+    if (done) return;
+    done = true;
+    const name = input.value.replace(/\s+/g, ' ').trim();
+    if (save && name && name !== c.title) {
+      try {
+        state = await ask('renameChat', { id: c.id, title: name });
+        if (chat?.id === c.id) chat.title = name;
+        say('대화 이름을 바꿨습니다', 'idle', 3000);
+      } catch (e) {
+        say(e.message, 'stuck', 6000);
+      }
+    }
+    renaming = null;
+    renderChrome();
+  };
+  input.onkeydown = (e) => {
+    if (e.isComposing) return; // 한글 조합 중의 Enter 는 넘긴다
+    if (e.key === 'Enter') { e.preventDefault(); finish(true); }
+    else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); finish(false); }
+  };
+  input.onblur = () => finish(true);
+  input.focus();
+  input.select();
 }
 
 const NO_FOLDER = '';
@@ -621,11 +664,14 @@ $('export').onclick = async () => {
 
 function renderChrome() {
   const nav = $('chats');
-  nav.replaceChildren();
-  if (finding.q) renderFound(nav);
-  else {
-    renderChats(nav);
-    if (!state.chats.length) nav.append(el('p', 'empty-list', '나눈 대화가 여기에 쌓입니다.'));
+  // 이름을 고치는 동안에는 목록을 다시 그리지 않는다(적던 글이 사라지지 않게)
+  if (!renaming) {
+    nav.replaceChildren();
+    if (finding.q) renderFound(nav);
+    else {
+      renderChats(nav);
+      if (!state.chats.length) nav.append(el('p', 'empty-list', '나눈 대화가 여기에 쌓입니다.'));
+    }
   }
 
   const ctx = $('context');

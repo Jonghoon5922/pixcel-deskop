@@ -582,6 +582,14 @@ function registerIpc() {
     return { ...chat, running: running.has(id), approvals: [...approvals.values()].filter((a) => a.chat === id).map((a) => a.info) };
   });
 
+  handle('rename-chat', ({ id, title }) => {
+    // 이 앱에서 답하는 중이면 메모리의 대화를 고친다(잠금은 이미 이 앱이 쥐고 있다)
+    const live = running.has(id);
+    const c = store.rename(id, title, live ? { chat: chats.get(id), locked: true } : {});
+    chats.set(id, c);
+    return state();
+  });
+
   handle('delete-chat', (id) => {
     running.get(id)?.abort();
     ws.dropAttachments(ws.chatAttachments(chats.get(id) || store.load(id)));
