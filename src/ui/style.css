@@ -109,6 +109,13 @@ button.chip { cursor: pointer; }
 .attach-btn { align-self: flex-end; font-size: 18px; line-height: 1; padding: 6px 8px; }
 body.dropping #composer { box-shadow: 0 -2px 0 var(--beanie), 0 2px 0 var(--beanie), -2px 0 0 var(--beanie), 2px 0 0 var(--beanie); }
 .user p { float: right; max-width: 82%; margin: 0; padding: 9px 14px; background: var(--suit-wash); border-radius: 3px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.user .edit-q { float: right; clear: both; margin-top: 2px; padding: 2px 6px; font-size: 12px; visibility: hidden; }
+.user:hover .edit-q, .user .edit-q:focus-visible { visibility: visible; }
+body.busy-chat .user .edit-q { display: none; }
+.edit-box { clear: both; display: flex; flex-direction: column; gap: 6px; margin-left: 18%; }
+.edit-box textarea { width: 100%; box-sizing: border-box; resize: vertical; padding: 9px 12px; border: 1px solid var(--line); border-radius: 3px; background: var(--paper); color: var(--ink); font: inherit; line-height: 1.5; }
+.edit-box .row { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.edit-box small { margin-right: auto; color: var(--soft); font-size: 12px; }
 .answer { margin-block: 10px; overflow-wrap: anywhere; }
 .answer > :first-child { margin-top: 0; }
 .answer > :last-child { margin-bottom: 0; }

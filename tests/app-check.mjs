@@ -54,6 +54,7 @@ const site = http.createServer((req, res) => {
 await new Promise((r) => site.listen(0, '127.0.0.1', r));
 const siteUrl = `http://127.0.0.1:${site.address().port}/`;
 const PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+let redo = 0; // 질문 고치기·다시 답하기에서 받은 답의 차례
 const llm = await fakeLlm((b) => {
   const last = b.messages.at(-1);
   if (Array.isArray(last.content)) return { text: `그림을 봤습니다 (${last.content.length - 1}장)` };
@@ -99,6 +100,7 @@ const llm = await fakeLlm((b) => {
     ];
     return done < steps.length ? { calls: [steps[done]] } : { text: '회의 메모를 만들고 시간을 고쳤습니다.' };
   }
+  if (last.content?.startsWith?.('다시 물음')) return { text: `새 답 ${++redo}: ${last.content}` };
   if (last.content?.includes('길게')) return { text: '아주 긴 답변입니다. '.repeat(200) };
   if (last.content?.includes('고장')) return { status: 500, error: 'CUDA out of memory' };
   const turn = b.messages.slice(b.messages.findLastIndex((m) => m.role === 'user')).filter((m) => m.role === 'assistant').length;
@@ -220,6 +222,34 @@ try {
   await until(`document.querySelectorAll('.user').length === 3`, '대화 다시 열기');
   assert.equal(await js(`document.querySelectorAll('#log details.tool').length`), 3);
   assert.match(await js(`document.querySelector('#log details.work > summary').textContent`), /^작업 \d+초 · 도구 3번 · 실패 1$/, '다시 열어도 같은 묶음으로 그린다');
+
+  // 질문 고치기: 오류가 난 마지막 질문을 그 자리에서 고쳐 다시 보낸다. 앞의 질문을 고치면 뒤의 대화가 지워진다고 알린다
+  assert.ok(await js(`document.querySelector('.problem .retry')`), '오류가 난 마지막 질문에는 다시 답하기가 있다');
+  await js(`document.querySelectorAll('.user .edit-q')[1].click()`);
+  assert.match(await js(`document.querySelector('.edit-box small').textContent`), /질문 1개와 그 답\)가 지워집니다/);
+  assert.equal(await js(`document.querySelector('.edit-box textarea').value`), '길게 써 줘');
+  await shot('7c-질문고치기');
+  await click('.edit-box .quiet'); // 취소
+  assert.ok(await js(`!document.querySelector('.edit-box') && document.querySelectorAll('.user p')[1].hidden === false`));
+  await js(`document.querySelectorAll('.user .edit-q')[2].click()`);
+  await js(`document.querySelector('.edit-box textarea').value = '다시 물음 하나'`);
+  await click('.edit-box .primary');
+  await until(`document.getElementById('status').textContent === '다 했습니다'`, '고친 질문의 답');
+  assert.equal(await js(`document.querySelectorAll('.user').length`), 3);
+  assert.equal(await js(`document.querySelectorAll('.user p')[2].textContent`), '다시 물음 하나');
+  assert.ok(await js(`!document.querySelector('.problem')`), '고친 질문의 지난 오류는 지운다');
+  assert.match(await js(`document.getElementById('log').innerText`), /새 답 1: 다시 물음 하나/);
+  // 다시 답하기: 같은 질문에 새 답을 받고, 지난 답은 남기지 않는다
+  assert.equal(await js(`document.querySelectorAll('.retry').length`), 1, '다시 답하기는 마지막 답에만 있다');
+  await click('.tail .retry');
+  await until(`document.getElementById('status').textContent === '다 했습니다' && document.getElementById('log').innerText.includes('새 답 2')`, '다시 답하기');
+  assert.ok(!(await js(`document.getElementById('log').innerText`)).includes('새 답 1'));
+  assert.equal(await js(`document.querySelectorAll('.user').length`), 3);
+  await js(`document.getElementById('log').scrollTop = 1e9`);
+  await shot('7d-다시답하기');
+  const kept = JSON.parse(await fs.readFile(path.join(data, 'conversations', (await fs.readdir(path.join(data, 'conversations'))).find((f) => f.endsWith('.json'))), 'utf8'));
+  assert.equal(kept.messages.at(-1).content, '새 답 2: 다시 물음 하나', '고친 대화를 저장한다');
+  assert.equal(kept.messages.filter((m) => m.role === 'user').length, 3);
 
   // 실행 중에 지운 대화가 되살아나지 않는다
   await click('#new-chat');

@@ -15,6 +15,7 @@ contextBridge.exposeInMainWorld('pixel', {
   chatGroup: call('chat-group'),
   foldGroup: call('fold-group'),
   send: call('send'),
+  resend: call('resend'),
   stop: call('stop'),
   compact: call('compact'),
   attachPick: call('attach-pick'),

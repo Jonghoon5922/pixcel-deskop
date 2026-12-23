@@ -614,6 +614,28 @@ function registerIpc() {
     return { id: chat.id, title: chat.title, folder: chat.folder };
   });
 
+  // 보낸 질문을 고치거나(text) 같은 질문에 다시 답하게 한다(text 없음). turn 은 화면의 몇 번째 질문인지(0부터)다.
+  // 그 질문 뒤의 대화는 지운다. 바뀐 대화를 돌려주어 화면이 다시 그린다
+  handle('resend', ({ id, turn, text } = {}) => {
+    const profile = activeProfile();
+    if (!profile) throw new Error('먼저 LLM을 연결해 주세요.');
+    if (running.has(id)) throw new Error('아직 답변을 작성하고 있습니다.');
+    if (!Number.isInteger(turn) || turn < 0) throw new Error('고칠 질문을 찾을 수 없습니다.');
+    const chat = getChat(id);
+    const release = store.lock(chat.id, 'pixel-desktop');
+    let dropped;
+    try {
+      dropped = ws.rewind(chat, turn, typeof text === 'string' ? text : undefined);
+    } catch (e) {
+      release();
+      throw e;
+    }
+    store.save(chat);
+    ws.dropAttachments(dropped);
+    runChat(chat, profile, false).finally(release);
+    return { ...chat, running: true, approvals: [] };
+  });
+
   handle('stop', (id) => running.get(id)?.abort());
 
   // ---------- 첨부 ----------

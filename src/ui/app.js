@@ -80,8 +80,92 @@ function addUser(text, blocked, attachments, chatId = chat?.id) {
     row.append(files);
   }
   if (text) row.append(el('p', '', text));
+  const edit = el('button', 'quiet edit-q', '고치기');
+  edit.type = 'button';
+  edit.title = '이 질문을 고쳐서 다시 보냅니다';
+  edit.onclick = () => editQuestion(row);
+  row.append(edit);
   append(row, true);
   if (blocked) addHookNote(`훅이 이 요청을 막았습니다: ${blocked}`);
+}
+
+// ---------- 질문 고치기와 다시 답하기 ----------
+// 화면의 n번째 질문 줄이 대화의 n번째 질문이다(훅이 넣은 메시지는 질문 줄로 그리지 않는다)
+const turnOf = (row) => [...log.querySelectorAll('.user')].indexOf(row);
+
+/** 질문을 바꿔 다시 보내거나(text) 같은 질문에 새로 답하게 한다. 그 뒤의 대화는 지워지고 화면을 다시 그린다 */
+async function resend(turn, text) {
+  if (!chat?.id || isBusy() || turn < 0) return;
+  try {
+    const c = await ask('resend', { id: chat.id, turn, ...(text === undefined ? {} : { text }) });
+    busy.add(c.id);
+    chat = c;
+    renderLog();
+    turnStart = Date.now();
+    say(text === undefined ? '같은 질문에 다시 답하고 있습니다' : '고친 질문에 답하고 있습니다', 'type');
+    state = await ask('state');
+  } catch (e) {
+    say(e.message, 'stuck', 6000);
+  }
+  renderChrome();
+}
+
+/** 질문 글을 그 자리에서 고치는 칸으로 바꾼다 */
+function editQuestion(row) {
+  if (isBusy() || row.querySelector('.edit-box')) return;
+  const turn = turnOf(row);
+  const p = row.querySelector('p');
+  const box = el('form', 'edit-box');
+  const area = el('textarea');
+  area.value = p?.textContent || '';
+  area.rows = Math.min(10, Math.max(2, area.value.split('\n').length));
+  const later = [...log.querySelectorAll('.user')].length - 1 - turn;
+  const note = el('small', '', later > 0 ? `보내면 이 질문 뒤의 대화(질문 ${later}개와 그 답)가 지워집니다.` : '보내면 이 질문의 답을 새로 받습니다.');
+  const ok = el('button', 'btn primary', '보내기');
+  const cancel = el('button', 'quiet', '취소');
+  cancel.type = 'button';
+  const row2 = el('div', 'row');
+  row2.append(note, cancel, ok);
+  box.append(area, row2);
+  const close = () => {
+    box.remove();
+    if (p) p.hidden = false;
+    row.querySelector('.edit-q').hidden = false;
+  };
+  cancel.onclick = close;
+  box.onsubmit = (e) => {
+    e.preventDefault();
+    close();
+    resend(turn, area.value);
+  };
+  area.onkeydown = (e) => {
+    if (e.key === 'Escape') close();
+    else if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      box.requestSubmit();
+    }
+  };
+  if (p) p.hidden = true;
+  row.querySelector('.edit-q').hidden = true;
+  row.append(box);
+  area.focus();
+  area.setSelectionRange(area.value.length, area.value.length);
+}
+
+/** 마지막 질문의 답(또는 오류) 아래에만 "다시 답하기"를 둔다 */
+function markRetry() {
+  for (const b of log.querySelectorAll('.retry, .retry-tail')) b.remove();
+  if (!chat?.id || isBusy()) return;
+  const lastUser = [...log.querySelectorAll('.user')].at(-1);
+  if (!lastUser) return;
+  let spot = [...log.querySelectorAll(':scope > .tail, :scope > .problem')].at(-1);
+  // 답 없이 멈췄거나 훅이 막았으면 질문 아래에 따로 둔다
+  if (!spot || !(lastUser.compareDocumentPosition(spot) & Node.DOCUMENT_POSITION_FOLLOWING)) spot = append(el('div', 'tail retry-tail'));
+  const b = el('button', spot.classList.contains('problem') ? 'btn retry' : 'quiet retry', '다시 답하기');
+  b.type = 'button';
+  b.title = '같은 질문에 답을 새로 받습니다';
+  b.onclick = () => resend(turnOf(lastUser));
+  spot.append(b);
 }
 /** 이번 답변에 적용한 지침 파일과 기억을 알려 준다. 폴더에 있던 지침 파일이 모르게 적용되지 않도록 한다 */
 function addContextNote(e) {
@@ -430,6 +514,7 @@ function renderChrome() {
   $('usage').textContent = u?.input ? `입력 ${ko(u.input)} · 출력 ${ko(u.output)} 토큰` : '';
   $('compact').hidden = !chat || chat.messages.filter((m) => m.role === 'user').length < 2;
   $('compact').disabled = isBusy();
+  document.body.classList.toggle('busy-chat', isBusy()); // 답하는 동안은 질문 고치기를 숨긴다
   $('submit').textContent = isBusy() ? '멈추기' : '보내기';
   $('submit').classList.toggle('primary', !isBusy());
 }
@@ -448,6 +533,7 @@ function renderLog() {
   });
   if (!isBusy()) closeWork(chat.messages.at(-1)?._ts);
   if (chat.lastError) addProblem(chat.lastError);
+  markRetry();
   log.scrollTop = log.scrollHeight;
 }
 
@@ -536,6 +622,7 @@ async function submit() {
       log.querySelectorAll('.problem').forEach((n) => n.remove());
       closeWork();
       turnStart = Date.now();
+      markRetry();
       addUser(text, null, files, r.id);
       input.value = '';
       fit();
@@ -640,6 +727,7 @@ window.pixel.onAgent(async (e) => {
     } else if (e.status === 'bad-tools') say('모델이 도구를 잘못 호출해 확인을 마치지 못했습니다', 'stuck', 8000);
     else say('다 했습니다', 'flag', 4000);
     renderChrome();
+    markRetry();
   }
 });
 

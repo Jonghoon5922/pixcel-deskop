@@ -391,6 +391,41 @@ class Session {
       this.chat.title ||= (content || attachments.map((a) => a.name).join(', ')).replace(/\s+/g, ' ').slice(0, 40);
       this.chat.lastError = undefined;
       this.ws.store.save(this.chat);
+      return await this.reply();
+    } finally {
+      this.ctl = null;
+      release();
+    }
+  }
+
+  /**
+   * 마지막 질문을 고쳐서(text) 또는 그대로 다시 보내 답을 새로 받는다(/retry, /edit).
+   * 마지막 질문 뒤의 답과 도구 기록은 지운다. end 이벤트를 돌려준다
+   */
+  async resend(text) {
+    const turns = this.ws.turnIndexes(this.chat);
+    if (!turns.length) throw new CliError('아직 보낸 질문이 없습니다.');
+    const release = this.ws.store.lock(this.chat.id, 'pixel-cli');
+    this.ctl = new AbortController();
+    try {
+      // 다른 곳(데스크탑)에서 이어 쓴 대화일 수 있으니 최신 기록에서 고친다
+      if (this.ws.store.changed(this.chat.id)) this.chat = this.ws.store.load(this.chat.id) || this.chat;
+      const dropped = this.ws.rewind(this.chat, this.ws.turnIndexes(this.chat).length - 1, text);
+      this.ws.store.save(this.chat);
+      await this.ws.dropAttachments(dropped);
+      this.emit({ type: 'resend', text: this.chat.messages.at(-1).content });
+      return await this.reply();
+    } catch (e) {
+      throw e instanceof CliError || e.name === 'AbortError' ? e : new CliError(e.message);
+    } finally {
+      this.ctl = null;
+      release();
+    }
+  }
+
+  /** 대화의 마지막 질문에 답한다. 잠금과 this.ctl 은 부른 쪽이 잡는다 */
+  async reply() {
+    try {
       let streamed = false; // 이번 답을 조각으로 이미 출력했는지
       const talk = this.format === 'text' && !this.opts.print; // 대화형은 화면(TurnView)이 그린다
       if (talk) this.view = new TurnView(this.screen, { think: this.think, usage: { ...(this.chat.usage || { input: 0, output: 0 }) }, contextTokens: this.profile.contextTokens });
@@ -427,8 +462,6 @@ class Session {
     } finally {
       this.view?.close();
       this.view = null;
-      this.ctl = null;
-      release();
     }
   }
 
@@ -638,6 +671,12 @@ async function main(argv) {
           (r) => { if (!r) session.emit({ type: 'compact', phase: 'none', trigger: 'manual' }); },
           (e) => session.emit({ type: 'compact', phase: 'error', trigger: 'manual', error: e.message }),
         );
+      } else if (msg.type === 'retry' || msg.type === 'edit') {
+        if (session.ctl) {
+          session.emit({ type: 'error', error: '아직 답변을 작성하고 있습니다.' });
+          continue;
+        }
+        turn = waitMcp().then(() => session.resend(msg.type === 'edit' ? String(msg.text ?? '') : undefined)).catch((e) => session.emit({ type: 'error', error: e.message }));
       } else if (msg.type === 'approval') session.answer(msg.id, msg.answer);
       else if (msg.type === 'interrupt') session.stop();
       else session.emit({ type: 'error', error: `모르는 type: ${msg.type}` });
@@ -705,6 +744,8 @@ async function main(argv) {
         ['/new', '새 대화를 시작합니다'],
         ['/model [이름]', '연결을 보거나 바꿉니다'],
         ['/compact [내용]', '앞의 대화를 요약해 문맥을 비웁니다'],
+        ['/retry', '마지막 질문에 답을 새로 받습니다'],
+        ['/edit 새 질문', '마지막 질문을 고쳐서 다시 보냅니다'],
         ['/think', `생각 과정을 ${session.think ? '접습니다' : '펼쳐 보입니다'}`],
         ['/<스킬> 할 일', '스킬을 골라 시킵니다'],
         ['@경로', '파일이나 이미지를 붙입니다(공백이 있으면 @"경로")'],
@@ -727,6 +768,25 @@ async function main(argv) {
       } catch (e) {
         out(`  ${e.name === 'AbortError' ? soft('요약을 멈췄습니다.') : color('bad', `✕ 요약하지 못했습니다: ${e.message}`)}\n\n`);
       }
+      continue;
+    }
+    if (t === '/retry' || t === '/edit' || t.startsWith('/edit ')) {
+      const edit = t.startsWith('/edit');
+      const fixed = edit ? text.trim().slice(5).trim() : undefined;
+      if (edit && !fixed) {
+        out(`  ${soft('고친 질문을 함께 적어 주세요. 예: /edit 서울 날씨 알려줘')}\n\n`);
+        continue;
+      }
+      try {
+        await waitMcp();
+        if (!session.ws.turnIndexes(session.chat).length) throw new CliError('아직 보낸 질문이 없습니다.');
+        out(`  ${soft('⎿')}  ${soft(edit ? '마지막 질문을 고쳐서 다시 보냅니다.' : '마지막 질문에 답을 새로 받습니다.')}\n`);
+        await session.resend(fixed);
+      } catch (e) {
+        session.view?.close();
+        out(`  ${color('bad', `✕ ${e.message}`)}\n\n`);
+      }
+      if (closed && !queue.length) break;
       continue;
     }
     if (t === '/new') {

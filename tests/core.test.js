@@ -1446,3 +1446,51 @@ test('첨부: 모델에는 문서 글과 최근 두 질문의 이미지만 보�
     await assert.rejects(client.chat({ messages: [{ role: 'user', content: 'x' }] }), (e) => e.kind === 'images' && /이미지를 받지 못합니다/.test(e.message));
   });
 });
+
+// ---------- 질문 고치기와 다시 답하기 ----------
+
+test('다시 답하기: 그 질문 뒤를 지우고 새로 답하며, 고친 질문은 첨부를 지키고 맞지 않는 요약은 버린다', async () => {
+  const { Workspace } = await import('../src/core/workspace.js');
+  const dir = path.join(base, 'ws-rewind');
+  await fs.mkdir(dir, { recursive: true });
+  let n = 0;
+  const last = (b) => [b.messages.at(-1).content].flat().map((x) => x.text ?? x).filter((x) => typeof x === 'string').join(' ');
+  await withLlm((b) => ({ text: `답 ${++n}: ${last(b)}` }), async (s) => {
+    const ws = new Workspace({ dir, app: 'pixel-cli' });
+    const profile = { id: 'p', name: 't', baseUrl: s.url, model: 'qwen-test', contextTokens: 32768, caps: { ...CAPS, tools: false } };
+    const img = await ws.attach({ data: PNG, name: 'a.png' });
+    const later = await ws.attach({ data: PNG, name: 'b.png' });
+    const chat = longChat(3, 10);
+    chat.messages[0]._attachments = [img];
+    chat.messages[0]._context = '훅 참고';
+    chat.messages.splice(4, 0, { role: 'user', content: '훅이 넣은 말', _hook: true });
+    chat.messages[2]._attachments = [later]; // 두 번째 질문
+    chat.compact = { summary: '요약', upto: 2 };
+    assert.deepEqual(ws.turnIndexes(chat), [0, 2, 5]);
+    assert.throws(() => ws.rewind(chat, 3), /고칠 질문을 찾을 수 없습니다/);
+    assert.throws(() => ws.rewind(chat, 2, '  '), /보낼 내용을 입력해 주세요/);
+    assert.equal(chat.messages.length, 7, '실패하면 아무것도 지우지 않는다');
+
+    // 마지막 질문에 다시 답한다: 그 뒤의 답만 바뀌고 요약은 그대로 둔다
+    assert.deepEqual(ws.rewind(chat, 2), []);
+    assert.equal(chat.messages.length, 6);
+    assert.ok(chat.compact);
+    assert.equal((await ws.runTurn(chat, { profile })).status, 'done');
+    assert.equal(chat.messages.at(-1).content, '답 1: 질문 3');
+
+    // 첫 질문을 고친다: 뒤의 대화와 그 첨부는 지우고, 고친 질문의 첨부는 지키며, 요약을 버린다
+    const dropped = ws.rewind(chat, 0, '고친 질문');
+    assert.deepEqual(dropped.map((a) => a.name), ['b.png']);
+    await ws.dropAttachments(dropped);
+    assert.equal(chat.messages.length, 1);
+    assert.deepEqual(chat.messages[0], { role: 'user', content: '고친 질문', _ts: chat.messages[0]._ts, _attachments: [img] });
+    assert.equal(chat.compact, undefined);
+    assert.equal(chat.title, '고친 질문');
+    assert.equal((await ws.runTurn(chat, { profile })).status, 'done');
+    assert.match(chat.messages.at(-1).content, /^답 2: 고친 질문/);
+    assert.ok(Array.isArray(s.requests.at(-1).body.messages.at(-1).content), '고친 질문에도 이미지를 함께 보낸다');
+    assert.ok(await fs.stat(img.path));
+    await assert.rejects(fs.stat(later.path));
+    await ws.close?.();
+  });
+});

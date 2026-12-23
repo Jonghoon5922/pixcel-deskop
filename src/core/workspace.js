@@ -271,6 +271,34 @@ export class Workspace {
     return { id: crypto.randomUUID(), title: String(text).replace(/\s+/g, ' ').trim().slice(0, 40), created: Date.now(), messages: [], folder: folder || null };
   }
 
+  /** 사람이 보낸 질문의 위치들(훅이 넣은 메시지는 뺀다). 화면의 n번째 질문이 메시지 배열의 어디인지 찾는 데 쓴다 */
+  turnIndexes(chat) {
+    return (chat?.messages || []).flatMap((m, i) => (m.role === 'user' && !m._hook ? [i] : []));
+  }
+
+  /**
+   * n번째 질문(0부터)으로 돌아간다. 그 뒤의 메시지를 지우고, text 를 주면 질문 글을 바꾼다(첨부는 그대로 둔다).
+   * 다시 답하기(text 없음)와 질문 고치기에 함께 쓴다. 이어서 runTurn 을 부르면 그 질문에 새로 답한다.
+   * 지운 메시지에 붙어 있던 첨부 기록을 돌려준다(파일을 지우는 일은 부른 쪽이 한다).
+   */
+  rewind(chat, turn, text) {
+    const idx = this.turnIndexes(chat)[turn];
+    if (idx === undefined) throw new Error('고칠 질문을 찾을 수 없습니다.');
+    const old = chat.messages[idx];
+    const content = text === undefined || text === null ? old.content : String(text).trim();
+    if (!content && !old._attachments?.length) throw new Error('보낼 내용을 입력해 주세요.');
+    const removed = chat.messages.splice(idx + 1);
+    // 훅이 붙인 문맥, 막힘 표시, 고른 스킬은 새 질문에서 다시 정한다
+    const prompt = { role: 'user', content, _ts: Date.now() };
+    if (old._attachments?.length) prompt._attachments = old._attachments;
+    chat.messages[idx] = prompt;
+    // 요약이 이 질문이나 그 뒤를 담고 있으면 더는 맞지 않으므로 버린다(필요하면 답하기 전에 다시 요약한다)
+    if (chat.compact && chat.compact.upto > idx) delete chat.compact;
+    if (turn === 0 && content) chat.title = content.replace(/\s+/g, ' ').slice(0, 40);
+    chat.lastError = undefined;
+    return removed.flatMap((m) => m._attachments || []);
+  }
+
   /**
    * 마지막 사용자 메시지에 대한 답을 만든다. 실행 기록은 on(e) 으로 알리고, 끝나면 end 이벤트를 돌려준다.
    * opts: { profile, isNew, firstInSession, signal, on, approve(info, signal), modes, alive() }

@@ -141,6 +141,16 @@ vllm serve <모델> --enable-auto-tool-choice --tool-call-parser <파서>
 - 데스크탑 대화에는 붙인 이미지의 미리보기를 보여 준다. 문서 조각을 누르면 복사해 둔 파일을 연다. 미리보기는 첨부 폴더 안의 이미지만 읽는다.
 - 메시지 JSON에는 첨부 기록만 남긴다: `_attachments: [{ id, name, kind: "image"|"file", mime, path, textPath, size, chars }]`.
 
+## 질문 고치기와 다시 답하기
+
+보낸 질문을 고쳐 다시 보내거나, 같은 질문에 답을 새로 받는다(`Workspace.rewind`). 그 질문 뒤의 메시지(답, 도구 기록, 뒤 질문의 첨부 사본)는 지운다. 갈래를 남기지 않고 한 줄기로 고쳐 쓰는 방식이다.
+
+- **데스크탑:** 질문 위에 마우스를 올리면 나오는 **고치기**로 그 자리에서 고친다. 앞의 질문을 고치면 뒤의 대화가 몇 개 지워지는지 먼저 알린다. 마지막 답(또는 오류) 아래의 **다시 답하기**는 같은 질문을 다시 보낸다.
+- **CLI:** `/retry`, `/edit 새 질문`(마지막 질문만). stream-json은 `{"type":"retry"}`, `{"type":"edit","text":"..."}`.
+- 고친 질문의 첨부는 그대로 둔다. 훅이 붙인 참고 내용과 고른 스킬은 새 질문에서 다시 정한다(`UserPromptSubmit` 훅도 다시 실행한다).
+- 요약(`chat.compact`)이 고친 질문이나 그 뒤를 담고 있으면 맞지 않으므로 버리고, 필요하면 답하기 전에 다시 요약한다.
+- 쓴 토큰 합계는 지운 답의 몫도 그대로 둔다.
+
 ## 긴 대화 요약
 
 대화가 길어져 모델의 문맥 길이에 가까워지면 앞부분을 모델에게 요약시키고, 그다음부터는 요약과 최근 대화만 보낸다(`src/core/compact.js`). 문맥이 짧은 로컬 모델에서도 긴 대화를 이어 갈 수 있게 하기 위해서다.
@@ -297,6 +307,7 @@ pixel -c / -r <ID 앞부분>      이 폴더의 마지막 대화 / 그 대화를
 pixel -m <연결 이름|모델명>     다른 연결로 답한다
 pixel list [--json]            대화 목록
 /compact [챙길 내용]            (대화형에서) 앞의 대화를 요약해 문맥을 비운다
+/retry, /edit <새 질문>         (대화형에서) 마지막 질문에 다시 답하게 하거나, 고쳐서 다시 보낸다
 pixel -p "@보고서.pdf 요약해줘"  @경로로 파일이나 이미지를 붙인다
 pixel --output-format json     -p 결과를 JSON 하나로({session_id, status, text, usage, error})
 pixel --input-format stream-json --output-format stream-json
@@ -308,7 +319,7 @@ pixel --input-format stream-json --output-format stream-json
 - 같은 대화를 데스크탑과 CLI에서 동시에 답하지 않도록, 답하는 동안 `conversations\<ID>.lock`(pid, 앱)을 둔다. 잠근 프로그램이 죽었으면 잠금을 무시한다. 데스크탑은 목록을 볼 때 바뀐 대화 파일만 다시 읽고, CLI가 이어 쓴 대화를 열면 다시 읽는다.
 - 훅에는 `app: "pixel-cli"`와 환경 변수 `PIXEL_CLI=1`이 더해진다.
 - 대화형 화면(`src/cli/ui.js`): Claude Code처럼 간결하게 그린다. 시작 상자(모델, 폴더), 입력 칸 위의 가는 선, 보낸 질문의 옅은 바탕 띠, `● 도구(대상)`·`⎿ 결과` 줄을 쓰고, 색은 앱과 같은 계열(비니 주황, 작업복 파랑을 어두운 배경에 맞게 밝힌 값)이다. 답은 줄 단위로 모아 마크다운(제목, 굵게, 인라인 코드, 목록, 인용, 표, 코드 블록)을 터미널 모양으로 바꾼다. 답하는 동안 맨 아래 한 줄에 진행 표시를 두고, 생각 과정은 한 줄로 접는다(`/think`로 펼침). 색은 트루컬러 → 16색 → 없음 순으로 터미널에 맞추고 `NO_COLOR`를 따른다. `-p`와 stream-json 출력은 바꾸지 않는다.
-- stream-json 입력: `{"type":"user","text":"...","files":["경로"]}`, `{"type":"approval","id":"...","answer":"once|always|deny"}`, `{"type":"interrupt"}`, `{"type":"compact","focus":"..."}`. 출력: 처음에 `init`(버전, 연결, 모델, 폴더), 이후 실행기의 이벤트(`delta`, `message`, `tool-start`, `tool-end`, `sub-step`, `context`, `skill`, `compact`(`phase`: `start`|`end`|`none`|`error`))와 `approval`, `approval-end`, `end`, `error`를 한 줄에 하나씩 보내고, 줄마다 `session_id`를 붙인다. 표준 입력이 닫히면 하던 답을 마치고 끝낸다.
+- stream-json 입력: `{"type":"user","text":"...","files":["경로"]}`, `{"type":"approval","id":"...","answer":"once|always|deny"}`, `{"type":"interrupt"}`, `{"type":"compact","focus":"..."}`, `{"type":"retry"}`, `{"type":"edit","text":"..."}`(마지막 질문을 고쳐서 다시 보낸다). 출력: 처음에 `init`(버전, 연결, 모델, 폴더), 이후 실행기의 이벤트(`delta`, `message`, `tool-start`, `tool-end`, `sub-step`, `context`, `skill`, `compact`(`phase`: `start`|`end`|`none`|`error`))와 `approval`, `approval-end`, `resend`(다시 보낸 질문 `text`), `end`, `error`를 한 줄에 하나씩 보내고, 줄마다 `session_id`를 붙인다. 표준 입력이 닫히면 하던 답을 마치고 끝낸다.
 - 설치본: 앱이 켜질 때 `%APPDATA%\PixelDesktop\bin\pixel.cmd`를 지금 실행 파일 위치로 다시 쓴다. **도구와 훅** 창의 "터미널에서 pixel 명령 쓰기"를 켜야 그 폴더를 사용자 PATH에 넣는다(`src/core/userpath.js`, 레지스트리 값의 `%변수%`와 종류를 그대로 지킨다). `pixel.cmd`는 PC에 Node.js 22 이상이 있으면 그것으로, 없으면 `PixelDesktop.exe`의 Node 모드(`ELECTRON_RUN_AS_NODE`)로 실행한다. 앱 실행 파일은 콘솔 프로그램이 아니라서 키보드 입력을 받지 못하므로, Node가 없으면 `-p`와 stream-json만 쓸 수 있고 대화형은 안내 후 끝낸다. 일반 Node가 앱 파일을 읽을 수 있도록 설치본은 asar로 묶지 않는다.
 - 키: CLI는 DPAPI 형식만 푼다. 예전 판 키는 데스크탑을 한 번 켜면 옮겨진다.
 

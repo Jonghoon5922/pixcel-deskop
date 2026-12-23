@@ -188,11 +188,23 @@ try {
   const compacted = await waitFor((e) => e.type === 'compact' && e.phase === 'end');
   assert.equal(compacted.summary, '요약: 인사를 나눴다');
   assert.equal(compacted.trigger, 'manual');
+  // 마지막 질문을 고쳐서 다시 보내고(edit), 같은 질문에 다시 답하게 한다(retry)
+  p.stdin.write(`${JSON.stringify({ type: 'edit', text: '기록 몇 개야' })}\n`);
+  const resent = await waitFor((e) => e.type === 'resend');
+  assert.equal(resent.text, '기록 몇 개야');
+  end = await waitFor((e) => e.type === 'end', 3);
+  assert.equal(end.status, 'done');
+  p.stdin.write(`${JSON.stringify({ type: 'retry' })}\n`);
+  end = await waitFor((e) => e.type === 'end', 4);
+  assert.equal(end.status, 'done');
+  assert.equal(events.filter((e) => e.type === 'resend').at(-1).text, '기록 몇 개야');
   p.stdin.end();
   assert.equal(await new Promise((r2) => p.on('close', r2)), 0);
   const saved = JSON.parse(await fs.readFile(path.join(data, 'conversations', `${init.session_id}.json`), 'utf8'));
   assert.equal(saved.messages.filter((m) => m.role === 'user').length, 2, '대화를 데스크탑과 같은 곳에 저장한다');
   assert.equal(saved.compact?.summary, '요약: 인사를 나눴다', '요약도 대화 파일에 남긴다');
+  assert.equal(saved.messages.filter((m) => m.role === 'user').at(-1).content, '기록 몇 개야', '고친 질문을 저장한다');
+  assert.equal(saved.messages.filter((m) => m.role === 'assistant' && /질문 \d+개를 받았습니다/.test(m.content)).length, 1, '다시 답하면 지난 답은 지운다');
 
   // 8. 대화형: 표준 입력으로 줄을 넣는다
   r = await run([], { input: '안녕\n/compact\n안녕\n/compact\n/model\n/exit\n' });
@@ -201,6 +213,14 @@ try {
   assert.match(r.stdout, /앞의 대화\(메시지 2개\)를 요약했습니다/);
   assert.match(r.stdout, /안녕하세요, 픽셀입니다/);
   assert.match(r.stdout, /● 가짜 \(qwen-test\)/);
+  // 대화형 /retry, /edit
+  r = await run([], { input: '/retry\n안녕\n/retry\n/edit\n/edit 기록 보여줘\n/exit\n' });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /아직 보낸 질문이 없습니다/);
+  assert.match(r.stdout, /마지막 질문에 답을 새로 받습니다/);
+  assert.match(r.stdout, /고친 질문을 함께 적어 주세요/);
+  assert.match(r.stdout, /마지막 질문을 고쳐서 다시 보냅니다/);
+  assert.match(r.stdout, /질문 1개를 받았습니다/, '고친 질문이 앞의 질문을 대신한다');
 
   console.log('CLI 점검 통과');
 } finally {
