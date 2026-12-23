@@ -16,6 +16,7 @@ import { scanSkills, scanAgents, skillBody, slashOf } from './skills.js';
 import { isDpapi, unprotect } from './secret.js';
 import { Browser } from './browser.js';
 import { compactChat, compactPolicy, cutPoint, tailCost } from './compact.js';
+import { addAttachment, removeAttachment } from './attach.js';
 
 /** 데스크탑 앱의 사용자 데이터 폴더(Electron 의 appData/PixelDesktop). PIXEL_DESKTOP_DATA 가 있으면 그것을 쓴다 */
 export function dataDir(env = process.env) {
@@ -241,6 +242,26 @@ export class Workspace {
       if (this.app === 'pixel-cli') env.PIXEL_CLI = '1';
       return runHooks(config, event, { ...base, ...payload }, { target, cwd, env, log: this.onHookRun });
     };
+  }
+
+  // ---------- 첨부 ----------
+
+  attachDir() {
+    return path.join(this.dir, 'attachments');
+  }
+
+  /** 파일(file) 또는 내용(data, name)을 붙인다. 돌려준 기록을 질문의 _attachments 에 넣는다 */
+  attach(src) {
+    return addAttachment(this.attachDir(), src);
+  }
+
+  /** 첨부를 지운다. 대화를 지울 때는 그 대화의 첨부를 모두 지운다 */
+  async dropAttachments(list = []) {
+    for (const a of list) await removeAttachment(this.attachDir(), a);
+  }
+
+  chatAttachments(chat) {
+    return (chat?.messages || []).flatMap((m) => m._attachments || []);
   }
 
   // ---------- 대화 ----------

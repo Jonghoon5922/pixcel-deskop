@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { builtinDefs, parseCall, runTool, ToolError, modeOf, toHook, fromHook } from './tools.js';
 import { DocumentError } from './documents.js';
 import { skillList, skillBody, skillFile } from './skills.js';
+import { attachmentCost, IMAGE_COST, withAttachments } from './attach.js';
 
 const MAX_BAD = 3;
 const SUB_PARALLEL = 4; // 하위 에이전트를 동시에 돌리는 최대 수
@@ -78,12 +79,19 @@ export function estimate(text) {
   for (let i = 0; i < text.length; i++) if (text.charCodeAt(i) > 127) wide++;
   return Math.ceil(wide + (text.length - wide) / 3.5);
 }
-export const messageCost = (m) => estimate((m.content || '') + (m.tool_calls ? JSON.stringify(m.tool_calls) : '')) + 8;
+const textOf = (c) => (Array.isArray(c) ? c.filter((p) => p.type === 'text').map((p) => p.text).join('\n') : c || '');
+/** 메시지 하나의 어림 토큰 수. 첨부(저장된 메시지의 _attachments, 보낼 메시지의 이미지 조각)도 센다 */
+export const messageCost = (m) =>
+  estimate(textOf(m.content) + (m.tool_calls ? JSON.stringify(m.tool_calls) : '')) + 8 +
+  (Array.isArray(m.content) ? m.content.filter((p) => p.type === 'image_url').length * IMAGE_COST : attachmentCost(m._attachments));
 
 /** 저장용 필드(_로 시작)를 빼고, 문맥 길이에 맞게 오래된 것부터 줄인다 */
 const ANTHROPIC_BLOCKS = Symbol.for('pixel.anthropicBlocks');
 
 export function buildMessages(system, history, budget) {
+  // 이미지는 최근 두 질문의 것만 다시 보낸다. 오래된 이미지로 문맥을 채우지 않기 위해서다
+  const withPics = history.filter((m) => m.role === 'user' && m._attachments?.some((a) => a.kind === 'image'));
+  const picsOk = new Set(withPics.slice(-2));
   const msgs = history
     .filter((m) => (m.role !== 'assistant' || m.content || m.tool_calls) && !m._blocked)
     .map((m) => {
@@ -93,6 +101,7 @@ export function buildMessages(system, history, budget) {
       // UserPromptSubmit 훅이 붙인 참고 내용은 그 질문과 함께 보낸다
       if (m._skillText) out.content = `${out.content}\n\n<skill name="${m._skill}">\n사용자가 이 스킬을 골랐습니다. 아래 안내를 따릅니다.\n\n${m._skillText}\n</skill>`;
       if (m._context) out.content = `${out.content}\n\n<hook-context>\n${m._context}\n</hook-context>`;
+      if (m._attachments?.length) out.content = withAttachments(out.content, m._attachments, { images: picsOk.has(m), maxChars: Math.max(2000, Math.floor(budget * 0.5)) });
       return out;
     });
   let total = estimate(system) + msgs.reduce((n, m) => n + messageCost(m), 0);

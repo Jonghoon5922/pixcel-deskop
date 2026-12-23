@@ -34,7 +34,10 @@ const clip = (s, n) => (s.length > n ? `${s.slice(0, n)} …(생략)` : s);
 /** 메시지 하나를 요약용 글로 바꾼다 */
 function line(m) {
   if (m._blocked) return '';
-  if (m.role === 'user') return `[사용자${m._hook ? '(훅)' : ''}] ${clip(String(m.content || ''), TEXT_CHARS)}`;
+  if (m.role === 'user') {
+    const att = (m._attachments || []).map((a) => `${a.kind === 'image' ? '이미지' : '파일'} ${a.name}`).join(', ');
+    return `[사용자${m._hook ? '(훅)' : ''}] ${clip(String(m.content || ''), TEXT_CHARS)}${att ? `\n[첨부: ${att}]` : ''}`;
+  }
   if (m.role === 'assistant') {
     const out = [];
     if (m.content) out.push(`[픽셀] ${clip(String(m.content), TEXT_CHARS)}`);

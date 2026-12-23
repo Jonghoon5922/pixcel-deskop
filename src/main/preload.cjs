@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const call = (name) => (...args) => ipcRenderer.invoke(name, ...args);
 
@@ -17,6 +17,13 @@ contextBridge.exposeInMainWorld('pixel', {
   send: call('send'),
   stop: call('stop'),
   compact: call('compact'),
+  attachPick: call('attach-pick'),
+  // 끌어 놓은 File 의 실제 경로는 여기서 얻는다. 화면 코드는 경로를 지어 보낼 수 없다
+  attachFiles: (files) => ipcRenderer.invoke('attach-paths', [...files].map((f) => webUtils.getPathForFile(f)).filter(Boolean)),
+  attachData: call('attach-data'),
+  attachRemove: call('attach-remove'),
+  attachThumb: call('attach-thumb'),
+  attachOpen: call('attach-open'),
   contextCheck: call('context-check'),
   contextNotice: call('context-notice'),
   contextAnswer: call('context-answer'),

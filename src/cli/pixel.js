@@ -11,6 +11,7 @@ import readline from 'node:readline';
 import { parseArgs } from 'node:util';
 import { Workspace, dataDir } from '../core/workspace.js';
 import { choiceOf } from '../core/tools.js';
+import { sizeText } from '../core/attach.js';
 import { Markdown, Screen, bold, color, dim as faint, rule, soft, userBlock, welcome, width } from './ui.js';
 
 const VERSION = JSON.parse(fs.readFileSync(new URL('../../package.json', import.meta.url), 'utf8')).version;
@@ -359,14 +360,35 @@ class Session {
   }
 
   /** 질문 하나를 보내고 답이 끝날 때까지 기다린다. end 이벤트를 돌려준다 */
-  async send(text) {
+  /** 질문의 @경로 와 따로 받은 파일을 붙인다. 하나라도 못 붙이면 보내지 않는다 */
+  async attachAll(content, files = []) {
+    const base = this.chat.folder || process.cwd();
+    const want = [...new Set([...files.map((f) => path.resolve(base, String(f))), ...mentionedFiles(content, base)])];
+    const out = [];
+    try {
+      for (const file of want) out.push(await this.ws.attach({ file }));
+    } catch (e) {
+      await this.ws.dropAttachments(out);
+      throw new CliError(e.message);
+    }
+    return out;
+  }
+
+  async send(text, files = []) {
     const content = String(text || '').trim();
-    if (!content) throw new CliError('보낼 내용이 비어 있습니다.');
+    if (!content && !files.length) throw new CliError('보낼 내용이 비어 있습니다.');
+    const attachments = await this.attachAll(content, files);
     const release = this.ws.store.lock(this.chat.id, 'pixel-cli');
     this.ctl = new AbortController();
     try {
-      this.chat.messages.push({ role: 'user', content, _ts: Date.now() });
-      this.chat.title ||= content.replace(/\s+/g, ' ').slice(0, 40);
+      const prompt = { role: 'user', content, _ts: Date.now() };
+      if (attachments.length) {
+        prompt._attachments = attachments;
+        this.emit({ type: 'attached', files: attachments.map((a) => ({ id: a.id, name: a.name, kind: a.kind, size: a.size, chars: a.chars })) });
+        if (this.format === 'text' && !this.opts.print) out(attachments.map((a) => `  ${soft('⎿')}  ${soft(`첨부: ${a.name} (${a.kind === 'image' ? `이미지 ${sizeText(a.size)}` : `${(a.chars || 0).toLocaleString('ko')}자`})`)}`).join('\n') + '\n');
+      }
+      this.chat.messages.push(prompt);
+      this.chat.title ||= (content || attachments.map((a) => a.name).join(', ')).replace(/\s+/g, ' ').slice(0, 40);
       this.chat.lastError = undefined;
       this.ws.store.save(this.chat);
       let streamed = false; // 이번 답을 조각으로 이미 출력했는지
@@ -444,6 +466,19 @@ class Session {
   async close() {
     if (this.started) await Promise.race([this.ws.endSession(this.chat, this.profile), new Promise((r) => setTimeout(r, 3000))]).catch(() => {});
   }
+}
+
+/** 질문 속 @경로(공백이 있으면 @"경로")가 가리키는 파일. 없는 경로(메일 주소 등)는 건너뛴다 */
+function mentionedFiles(text, base) {
+  const out = [];
+  for (const m of String(text || '').matchAll(/(?:^|\s)@(?:"([^"]+)"|(\S+))/g)) {
+    const raw = (m[1] || m[2]).replace(/[,.;:!?)]+$/, '');
+    const file = path.resolve(base, raw);
+    try {
+      if (fs.statSync(file).isFile()) out.push(file);
+    } catch { /* 파일이 아니면 글로 둔다 */ }
+  }
+  return out;
 }
 
 const lastText = (chat) => [...chat.messages].reverse().find((m) => m.role === 'assistant' && m.content)?.content || '';
@@ -552,9 +587,9 @@ async function main(argv) {
     await ws.serversSettled();
     if (interactive) session.screen.done();
   };
-  const sendOne = async (text) => {
+  const sendOne = async (text, files) => {
     await waitMcp();
-    return session.send(text);
+    return session.send(text, files);
   };
 
   const finish = async (code) => {
@@ -593,7 +628,7 @@ async function main(argv) {
           session.emit({ type: 'error', error: '아직 답변을 작성하고 있습니다.' });
           continue;
         }
-        turn = sendOne(msg.text).catch((e) => session.emit({ type: 'error', error: e.message }));
+        turn = sendOne(msg.text, Array.isArray(msg.files) ? msg.files : []).catch((e) => session.emit({ type: 'error', error: e.message }));
       } else if (msg.type === 'compact') {
         if (session.ctl) {
           session.emit({ type: 'error', error: '아직 답변을 작성하고 있습니다.' });
@@ -672,6 +707,7 @@ async function main(argv) {
         ['/compact [내용]', '앞의 대화를 요약해 문맥을 비웁니다'],
         ['/think', `생각 과정을 ${session.think ? '접습니다' : '펼쳐 보입니다'}`],
         ['/<스킬> 할 일', '스킬을 골라 시킵니다'],
+        ['@경로', '파일이나 이미지를 붙입니다(공백이 있으면 @"경로")'],
         ['/exit', '끝냅니다'],
         ['Ctrl+C', '답변을 멈춥니다(두 번 누르면 끝냅니다)'],
         ['줄 끝 \\', '다음 줄로 이어 씁니다'],

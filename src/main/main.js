@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, net, Notification, safeStorage, shell } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, Notification, safeStorage, shell } from 'electron';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -11,6 +11,7 @@ import { EVENTS, HookConfigError, parseHooks } from '../core/hooks.js';
 import { CHOICES, choiceOf, modeOf } from '../core/tools.js';
 import { loadInstructions, MemoryError, INSTRUCTION_FILES } from '../core/context.js';
 import { Workspace } from '../core/workspace.js';
+import { inside, MAX_FILES } from '../core/attach.js';
 import { shimText, userPath } from '../core/userpath.js';
 import { describe as describeSchedule, nextRun, normalizeSchedule, ScheduleError, taskXml } from '../core/schedule.js';
 import * as winTasks from '../core/winTasks.js';
@@ -38,6 +39,7 @@ let store;
 let memory;
 const chats = new Map(); // 열어 본 대화. 실행 중인 대화와 화면이 같은 객체를 쓴다
 const running = new Map(); // 대화 ID → AbortController
+const staged = new Map(); // 붙였지만 아직 보내지 않은 첨부 ID → 기록
 let servers; // MCP 설정 ID → McpServer (ws.servers)
 let ws; // 데스크탑과 CLI 가 함께 쓰는 실행 환경
 const approvals = new Map(); // 도구 호출 ID → { chat, info, done }
@@ -581,25 +583,31 @@ function registerIpc() {
 
   handle('delete-chat', (id) => {
     running.get(id)?.abort();
+    ws.dropAttachments(ws.chatAttachments(chats.get(id) || store.load(id)));
     if (sessions.delete(id) && chats.has(id)) hooksFor(chats.get(id), activeProfile())('SessionEnd', { reason: 'clear' }, 'clear');
     chats.delete(id);
     store.remove(id);
     return state();
   });
 
-  handle('send', ({ id, text, useFolder }) => {
+  handle('send', ({ id, text, useFolder, files = [] }) => {
     const content = String(text || '').trim();
-    if (!content) throw new Error('보낼 내용을 입력해 주세요.');
+    // 첨부는 화면이 준 ID 로 이 프로그램이 받아 둔 기록만 쓴다(경로를 화면에서 받지 않는다)
+    const attachments = (Array.isArray(files) ? files : []).map((f) => staged.get(f)).filter(Boolean);
+    if (!content && !attachments.length) throw new Error('보낼 내용을 입력해 주세요.');
     const profile = activeProfile();
     if (!profile) throw new Error('먼저 LLM을 연결해 주세요.');
     if (id && running.has(id)) throw new Error('아직 답변을 작성하고 있습니다.');
     const isNew = !id;
-    const chat = id ? getChat(id) : { id: randomUUID(), title: content.replace(/\s+/g, ' ').slice(0, 40), created: Date.now(), messages: [] };
+    const chat = id ? getChat(id) : { id: randomUUID(), title: (content || attachments.map((a) => a.name).join(', ')).replace(/\s+/g, ' ').slice(0, 40), created: Date.now(), messages: [] };
     const release = store.lock(chat.id, 'pixel-desktop'); // CLI 가 같은 대화에 답하는 중이면 여기서 멈춘다
     chats.set(chat.id, chat);
     // 폴더 경로는 화면이 보낸 값이 아니라 선택 창에서 고른 값만 쓴다
     chat.folder = useFolder ? state().lastFolder : null;
-    chat.messages.push({ role: 'user', content, _ts: Date.now() });
+    const prompt = { role: 'user', content, _ts: Date.now() };
+    if (attachments.length) prompt._attachments = attachments;
+    for (const a of attachments) staged.delete(a.id);
+    chat.messages.push(prompt);
     chat.lastError = undefined;
     store.save(chat);
     runChat(chat, profile, isNew).finally(release);
@@ -607,6 +615,49 @@ function registerIpc() {
   });
 
   handle('stop', (id) => running.get(id)?.abort());
+
+  // ---------- 첨부 ----------
+  // 끌어 놓은 파일의 경로는 preload 가 File 에서 얻는다(화면이 경로를 지어낼 수 없다). 붙여 넣은 이미지는 내용을 받는다.
+  const pub = (a) => ({ id: a.id, name: a.name, kind: a.kind, size: a.size, chars: a.chars });
+  const attachMany = async (srcs) => {
+    const out = [];
+    const errors = [];
+    for (const src of srcs.slice(0, MAX_FILES)) {
+      try {
+        const a = await ws.attach(src);
+        staged.set(a.id, a);
+        out.push(pub(a));
+      } catch (e) {
+        errors.push(e.message);
+      }
+    }
+    if (srcs.length > MAX_FILES) errors.push(`한 번에 ${MAX_FILES}개까지 붙일 수 있습니다.`);
+    return { added: out, errors };
+  };
+  handle('attach-pick', async () => {
+    const r = await dialog.showOpenDialog(win, { title: '붙일 파일', properties: ['openFile', 'multiSelections'], defaultPath: state().lastFolder || undefined });
+    return r.canceled ? { added: [], errors: [] } : attachMany(r.filePaths.map((file) => ({ file })));
+  });
+  handle('attach-paths', (paths) => attachMany((Array.isArray(paths) ? paths : []).filter((p) => typeof p === 'string' && path.isAbsolute(p)).map((file) => ({ file }))));
+  handle('attach-data', ({ name, data } = {}) => attachMany([{ name: String(name || '붙여넣은 이미지.png'), data: Buffer.from(data || []) }]));
+  handle('attach-remove', async (id) => {
+    const a = staged.get(id);
+    staged.delete(id);
+    if (a) await ws.dropAttachments([a]);
+  });
+  // 대화에 그려 넣을 이미지 미리보기. 첨부 폴더 안의 이미지만 읽는다
+  handle('attach-thumb', ({ chat: chatId, id } = {}) => {
+    const a = staged.get(id) || ws.chatAttachments(chats.get(chatId) || store.load(chatId)).find((x) => x.id === id);
+    if (!a || a.kind !== 'image' || !inside(ws.attachDir(), a.path)) return null;
+    const img = nativeImage.createFromPath(a.path);
+    if (img.isEmpty()) return null;
+    const { width } = img.getSize();
+    return (width > 480 ? img.resize({ width: 480 }) : img).toDataURL();
+  });
+  handle('attach-open', ({ chat: chatId, id } = {}) => {
+    const a = ws.chatAttachments(chats.get(chatId) || store.load(chatId)).find((x) => x.id === id);
+    if (a && inside(ws.attachDir(), a.path)) shell.openPath(a.path);
+  });
 
   // 앞의 대화를 직접 요약한다. 요약하는 동안은 답하는 중과 같이 다룬다(멈추기 단추로 멈춘다)
   handle('compact', async ({ id, focus } = {}) => {
@@ -910,6 +961,7 @@ let shutting = null;
 function shutdown() {
   shutting ||= (() => {
     for (const c of running.values()) c.abort();
+    ws.dropAttachments([...staged.values()]); // 붙였지만 보내지 않은 첨부
     const ends = [...sessions].filter((id) => chats.has(id)).map((id) => hooksFor(chats.get(id), activeProfile())('SessionEnd', { reason: 'prompt_input_exit' }, 'prompt_input_exit'));
     return Promise.race([Promise.all([...servers.values()].map((s) => s.stop(true)).concat(ends)), new Promise((r) => setTimeout(r, 3000))]).catch(() => {});
   })();

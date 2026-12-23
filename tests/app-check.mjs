@@ -53,8 +53,10 @@ const site = http.createServer((req, res) => {
 });
 await new Promise((r) => site.listen(0, '127.0.0.1', r));
 const siteUrl = `http://127.0.0.1:${site.address().port}/`;
+const PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
 const llm = await fakeLlm((b) => {
   const last = b.messages.at(-1);
+  if (Array.isArray(last.content)) return { text: `그림을 봤습니다 (${last.content.length - 1}장)` };
   if (b.messages[0].content.includes('대화 기록을 요약하는 도우미')) return { text: '요약: 국내 출장 규정을 물었다' };
   if (b.tools?.[0].function.name === 'get_office_code') return { calls: [['get_office_code', { office: '서울' }]] };
   if (last.content?.includes('"확인"')) return { text: '확인' };
@@ -591,6 +593,28 @@ try {
     assert.match(await fs.readFile(path.join(data, 'settings.json'), 'utf8'), /"browser":\s*"auto"/, '항상 허용은 브라우저 조작 전체에 적용한다');
     assert.ok(await js(`[...document.querySelectorAll('#log .tool .what')].some((x) => x.textContent === '브라우저 입력: 검색어 칸 (Enter)')`));
   }
+
+  // 첨부: 입력 칸에 이미지를 붙여 넣고 보내면 모델에 이미지가 가고, 대화에 미리보기가 남는다
+  await click('#new-chat');
+  await js(`{ const dt = new DataTransfer(); dt.items.add(new File([Uint8Array.from(atob(${JSON.stringify(PNG_B64)}), (c) => c.charCodeAt(0))], 'image.png', { type: 'image/png' })); document.getElementById('input').dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true })); }`);
+  await until(`document.querySelectorAll('#attached .chip.image').length === 1`, '붙여 넣은 이미지');
+  assert.match(await js(`document.querySelector('#attached .chip').textContent`), /붙여넣은 이미지\.png/);
+  await until(`document.querySelector('#attached .chip img')?.src.startsWith('data:image/png')`, '첨부 미리보기');
+  await type('input', '이 그림 설명해 줘');
+  await click('#submit');
+  await until(`document.getElementById('status').textContent === '다 했습니다'`, '이미지 질문 답');
+  assert.match(await js(`document.getElementById('log').innerText`), /그림을 봤습니다/);
+  assert.ok(await js(`document.getElementById('attached').hidden`), '보낸 뒤에는 첨부 칸을 비운다');
+  const sentPic = llm.requests.at(-1).body.messages.at(-1).content;
+  assert.ok(Array.isArray(sentPic) && sentPic[1].image_url.url.startsWith('data:image/png;base64,'));
+  await until(`document.querySelector('.user .user-files .chip.image img')?.src.startsWith('data:')`, '대화의 이미지 미리보기');
+  await shot('7b-이미지첨부');
+  // 지우면 첨부 파일도 지운다
+  assert.equal((await fs.readdir(path.join(data, 'attachments'))).length, 1);
+  await js(`{ const d = document.querySelector('.chat.on .del'); d.click(); d.click(); }`);
+  await until(`!document.querySelector('.user')`, '첨부한 대화 지우기');
+  await sleep(300);
+  assert.equal((await fs.readdir(path.join(data, 'attachments'))).length, 0);
 
   // Claude API(Anthropic 형식) 연결: 종류를 고르고, 시험하고, 생각과 도구 호출을 거쳐 답한다
   const claude = await fakeAnthropic((b) => {

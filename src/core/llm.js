@@ -48,6 +48,9 @@ function httpError(status, body) {
   if (/tool-call-parser|auto-tool-choice|tool choice requires|does not support tools/i.test(detail)) {
     return new LlmError('tools', `서버에서 도구 호출이 켜져 있지 않습니다. vLLM이면 --enable-auto-tool-choice 와 --tool-call-parser 옵션을 확인해 주세요.${tail}`);
   }
+  if (/image input is not supported|does not support (image|vision|multimodal)|mmproj|multimodal (is )?not supported|image_url.*not supported|vision is not enabled/i.test(detail)) {
+    return new LlmError('images', `이 모델은 이미지를 받지 못합니다. 이미지를 빼고 보내거나, 이미지를 읽을 수 있는 모델로 바꿔 주세요.${tail}`);
+  }
   if (status === 401 || status === 403) return new LlmError('auth', `서버가 인증을 거부했습니다. API 키를 확인해 주세요.${tail}`);
   if (/context length|maximum context|too many tokens|context size/i.test(detail)) {
     return new LlmError('context', `대화가 모델의 문맥 길이를 넘었습니다. 새 대화를 시작하거나 설정의 문맥 길이를 서버 값에 맞춰 주세요.${tail}`);

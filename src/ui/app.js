@@ -49,9 +49,37 @@ function append(node, force) {
   return node;
 }
 
-function addUser(text, blocked) {
+/** 첨부 하나를 나타내는 조각. 이미지는 미리보기를 불러와 넣는다 */
+function attachChip(a, chatId, onRemove) {
+  const chip = el(onRemove ? 'span' : 'button', `chip ${a.kind}`);
+  if (!onRemove) chip.type = 'button';
+  chip.title = a.name;
+  if (a.kind === 'image') {
+    const img = el('img');
+    img.alt = a.name;
+    chip.append(img);
+    ask('attachThumb', { chat: chatId, id: a.id }).then((src) => { if (src) img.src = src; }, () => {});
+  } else chip.append(el('b', '', '문서'));
+  chip.append(el('span', 'chip-name', a.name), el('small', '', a.kind === 'image' ? sizeText(a.size) : `${(a.chars || 0).toLocaleString('ko')}자`));
+  if (onRemove) {
+    const x = el('button', 'chip-x', '×');
+    x.type = 'button';
+    x.title = '빼기';
+    x.onclick = onRemove;
+    chip.append(x);
+  } else if (a.kind === 'file') chip.onclick = () => ask('attachOpen', { chat: chatId, id: a.id }).catch(() => {});
+  return chip;
+}
+const sizeText = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)}MB` : n >= 1024 ? `${Math.round(n / 1024)}KB` : `${n}B`);
+
+function addUser(text, blocked, attachments, chatId = chat?.id) {
   const row = el('div', blocked ? 'user blocked' : 'user');
-  row.append(el('p', '', text));
+  if (attachments?.length) {
+    const files = el('div', 'user-files');
+    files.append(...attachments.map((a) => attachChip(a, chatId)));
+    row.append(files);
+  }
+  if (text) row.append(el('p', '', text));
   append(row, true);
   if (blocked) addHookNote(`훅이 이 요청을 막았습니다: ${blocked}`);
 }
@@ -428,7 +456,7 @@ function drawMessage(m) {
   if (m.role === 'user') {
     closeWork();
     turnStart = m._ts || 0;
-    return addUser(m.content, m._blocked);
+    return addUser(m.content, m._blocked, m._attachments);
   }
   if (m.role === 'tool') return endTool(m);
   for (const c of m.tool_calls || []) {
@@ -488,13 +516,16 @@ let sending = false;
 async function submit() {
   if (isBusy()) return ask('stop', chat.id);
   const text = input.value.trim();
-  if (!text || sending) return;
+  if ((!text && !pending.length) || sending) return;
   $('slash').hidden = true;
   if (!active()) return openSettings();
   sending = true;
   const here = chat;
   try {
-    const r = await ask('send', { id: here?.id, text, useFolder: Boolean(folder()) });
+    const files = pending;
+    const r = await ask('send', { id: here?.id, text, useFolder: Boolean(folder()), files: files.map((a) => a.id) });
+    pending = [];
+    renderAttached();
     busy.add(r.id);
     // 보내는 사이에 다른 대화로 옮겼으면 화면은 그대로 둔다
     if (chat === here) {
@@ -505,7 +536,7 @@ async function submit() {
       log.querySelectorAll('.problem').forEach((n) => n.remove());
       closeWork();
       turnStart = Date.now();
-      addUser(text);
+      addUser(text, null, files, r.id);
       input.value = '';
       fit();
       say('답변을 생각하고 있습니다', 'type');
@@ -613,6 +644,66 @@ window.pixel.onAgent(async (e) => {
 });
 
 $('composer').onsubmit = (e) => { e.preventDefault(); submit(); };
+
+// ---------- 첨부 ----------
+// 단추로 고르거나, 창에 끌어 놓거나, 입력 칸에 붙여 넣는다. 보내기 전까지는 입력 칸 위에 조각으로 보인다
+
+let pending = [];
+function renderAttached() {
+  const box = $('attached');
+  box.hidden = !pending.length;
+  box.replaceChildren(...pending.map((a) => attachChip(a, null, () => {
+    pending = pending.filter((x) => x !== a);
+    ask('attachRemove', a.id).catch(() => {});
+    renderAttached();
+  })));
+}
+async function addAttached(job) {
+  say('파일을 붙이고 있습니다', 'type');
+  try {
+    const r = await job;
+    pending = [...pending, ...r.added];
+    renderAttached();
+    if (r.errors.length) say(r.errors.join('\n'), 'stuck', 8000);
+    else if (r.added.length) say(`${r.added.length}개를 붙였습니다`, 'idle', 3000);
+    else say('', 'idle');
+  } catch (e) {
+    say(e.message, 'stuck', 8000);
+  }
+  input.focus();
+}
+$('attach').onclick = () => addAttached(ask('attachPick'));
+document.addEventListener('dragover', (e) => {
+  if (![...(e.dataTransfer?.types || [])].includes('Files') || document.querySelector('dialog[open]')) return;
+  e.preventDefault();
+  document.body.classList.add('dropping');
+});
+document.addEventListener('dragleave', (e) => { if (!e.relatedTarget) document.body.classList.remove('dropping'); });
+document.addEventListener('drop', (e) => {
+  document.body.classList.remove('dropping');
+  if (!e.dataTransfer?.files.length || document.querySelector('dialog[open]')) return;
+  e.preventDefault();
+  addAttached(ask('attachFiles', e.dataTransfer.files));
+});
+input.addEventListener('paste', (e) => {
+  const files = [...(e.clipboardData?.files || [])];
+  if (!files.length) return;
+  e.preventDefault();
+  // 탐색기에서 복사한 파일은 경로로, 화면 캡처처럼 경로가 없는 이미지는 내용으로 붙인다
+  addAttached((async () => {
+    const byPath = await ask('attachFiles', files);
+    const rest = files.filter((f) => f.type.startsWith('image/'));
+    if (byPath.added.length || byPath.errors.length || !rest.length) return byPath;
+    const out = { added: [], errors: [] };
+    for (const f of rest) {
+      const ext = f.type.split('/')[1] === 'jpeg' ? 'jpg' : f.type.split('/')[1];
+      const r = await ask('attachData', { name: f.name && f.name !== 'image.png' ? f.name : `붙여넣은 이미지.${ext}`, data: new Uint8Array(await f.arrayBuffer()) });
+      out.added.push(...r.added);
+      out.errors.push(...r.errors);
+    }
+    return out;
+  })());
+});
 // ---------- / 로 스킬 고르기 ----------
 
 let skillCache = { at: 0, list: [] };

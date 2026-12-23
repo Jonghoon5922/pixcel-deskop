@@ -23,6 +23,8 @@ const llm = await fakeLlm((b) => {
   if (b.messages[0].content.includes('대화 기록을 요약하는 도우미')) return { text: '요약: 인사를 나눴다' };
   const users = b.messages.filter((m) => m.role === 'user');
   const q = users.at(-1).content;
+  if (typeof last.content === 'string' && last.content.includes('<attachment name="메모.txt">')) return { text: `첨부를 읽었습니다: ${/회의는 \d시/.exec(last.content)[0]}` };
+  if (Array.isArray(last.content)) return { text: `이미지 ${last.content.length - 1}장을 받았습니다.` };
   if (last.role === 'tool') return { text: `도구 결과를 봤습니다: ${String(last.content).slice(0, 40)}` };
   if (q.includes('기록')) return { text: `질문 ${users.length}개를 받았습니다.` };
   if (q.includes('메모')) return { calls: [['read_document', { path: '메모.txt' }]] };
@@ -97,10 +99,27 @@ try {
     assert.match(r.stdout, /도구 결과를 봤습니다: 주소: http:\/\/127\.0\.0\.1/);
   }
 
+  // 3b. @경로로 파일과 이미지를 붙인다. 없는 경로(메일 주소)는 글로 둔다
+  await fs.writeFile(path.join(work, '화면.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
+  r = await run(['-p', '@메모.txt 를 a@b.com 에게 보낼 수 있게 요약해 줘']);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(r.stdout.trim(), '첨부를 읽었습니다: 회의는 3시');
+  r = await run(['-p', '이건 뭐야? @화면.png']);
+  assert.equal(r.stdout.trim(), '이미지 1장을 받았습니다.');
+  r = await run(['-p', '@화면.png', '--output-format', 'json']);
+  assert.equal(JSON.parse(r.stdout).text, '이미지 1장을 받았습니다.', '글 없이 첨부만 보내도 된다');
+  const pdf = path.join(work, '깨진.pdf');
+  await fs.writeFile(pdf, 'not a pdf');
+  r = await run(['-p', '@깨진.pdf 읽어 줘']);
+  assert.equal(r.code, 2, '붙이지 못하면 보내지 않는다');
+  assert.match(r.stderr, /깨진\.pdf: PDF를 읽을 수 없습니다/);
+  await fs.rm(pdf);
+  await fs.rm(path.join(work, '화면.png'));
+
   // 4. 목록과 이어서 하기(ID 앞부분, -c)
   r = await run(['list', '--json']);
   const list = JSON.parse(r.stdout);
-  assert.equal(list.length, findBrowser() ? 6 : 4);
+  assert.equal(list.length, findBrowser() ? 9 : 7);
   assert.ok(list.every((c) => path.resolve(c.folder) === path.resolve(work)));
   const first = list.find((c) => c.title === '안녕');
   r = await run(['-p', '기록 확인', '-r', first.id.slice(0, 8)]);

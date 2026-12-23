@@ -1383,3 +1383,66 @@ test('요약: 서버가 문맥 길이 초과로 거절하면 요약하고 한 �
     await ws.close?.();
   });
 });
+
+// ---------- 첨부 ----------
+
+const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64');
+
+test('첨부: 문서는 글을 뽑아 두고, 이미지는 내용으로 확인하며, 못 읽는 파일은 거절한다', async () => {
+  const { addAttachment, withAttachments, inside, removeAttachment } = await import('../src/core/attach.js');
+  const dir = path.join(base, 'attach');
+  const doc = await addAttachment(dir, { file: path.join(root, '규정', '출장비 규정.docx') });
+  assert.equal(doc.kind, 'file');
+  assert.ok(inside(dir, doc.path) && doc.chars > 0);
+  assert.match(await fs.readFile(doc.textPath, 'utf8'), /12만 원/);
+  const img = await addAttachment(dir, { data: PNG, name: '../../화면.png' });
+  assert.deepEqual([img.kind, img.mime, img.name], ['image', 'image/png', '화면.png'], '이름의 경로는 뺀다');
+  await assert.rejects(addAttachment(dir, { data: Buffer.from('가짜'), name: 'x.png' }), /이미지 파일이 손상/);
+  await assert.rejects(addAttachment(dir, { data: Buffer.from([0, 1, 2, 0, 5]), name: 'a.bin' }), /텍스트가 아닌 파일/);
+  await assert.rejects(addAttachment(dir, { file: root }), /폴더는 붙일 수 없습니다/);
+  await assert.rejects(addAttachment(dir, { data: Buffer.alloc(0), name: 'e.txt' }), /빈 파일/);
+  // 실패한 첨부는 폴더를 남기지 않는다
+  assert.equal((await fs.readdir(dir)).length, 2);
+
+  const text = withAttachments('요약해 줘', [doc], { maxChars: 1000 });
+  assert.match(text, /^요약해 줘\n\n<attachment name="출장비 규정.docx">\n[\s\S]*12만 원[\s\S]*<\/attachment>$/);
+  const parts = withAttachments('뭐가 보여?', [img]);
+  assert.equal(parts[0].text, '뭐가 보여?');
+  assert.equal(parts[1].image_url.url, `data:image/png;base64,${PNG.toString('base64')}`);
+  assert.match(withAttachments('', [img], { images: false }), /\[첨부 이미지: 화면.png/);
+  await removeAttachment(dir, img);
+  await removeAttachment(dir, { path: path.join(root, '규정', '출장비 규정.docx') }); // 첨부 폴더 밖은 지우지 않는다
+  assert.ok(await fs.stat(path.join(root, '규정', '출장비 규정.docx')));
+  assert.equal((await fs.readdir(dir)).length, 1);
+});
+
+test('첨부: 모델에는 문서 글과 최근 두 질문의 이미지만 보내고, Claude 형식으로도 바꾼다', async () => {
+  const { addAttachment } = await import('../src/core/attach.js');
+  const dir = path.join(base, 'attach2');
+  const img = await addAttachment(dir, { data: PNG, name: 'a.png' });
+  const history = [
+    { role: 'user', content: '첫째', _attachments: [img] },
+    { role: 'assistant', content: '네' },
+    { role: 'user', content: '둘째', _attachments: [img] },
+    { role: 'assistant', content: '네' },
+    { role: 'user', content: '셋째', _attachments: [img] },
+  ];
+  const msgs = buildMessages('sys', history, 30_000);
+  assert.equal(typeof msgs[1].content, 'string', '오래된 질문의 이미지는 이름만');
+  assert.ok(Array.isArray(msgs[3].content) && Array.isArray(msgs[5].content));
+  assert.ok(!JSON.stringify(msgs).includes('_attachments'));
+  const { messages } = toAnthropic(msgs);
+  const blocks = messages.at(-1).content;
+  assert.deepEqual(blocks.map((b) => b.type), ['text', 'image']);
+  assert.equal(blocks[1].source.media_type, 'image/png');
+  await withLlm((b) => ({ text: Array.isArray(b.messages.at(-1).content) ? '이미지 받음' : '없음' }), async (s, client) => {
+    const h = [{ role: 'user', content: '뭐가 보여?', _attachments: [img] }];
+    await runAgent({ client, caps: { ...CAPS, tools: false }, history: h, root: null });
+    assert.equal(h.at(-1).content, '이미지 받음');
+    assert.match(s.requests[0].body.messages.at(-1).content[1].image_url.url, /^data:image\/png;base64,/);
+  });
+  // 이미지를 못 받는 모델의 오류를 알아듣게 바꾼다
+  await withLlm(() => ({ status: 500, error: 'image input is not supported - hint: if this is unexpected, you may need to provide the mmproj' }), async (s, client) => {
+    await assert.rejects(client.chat({ messages: [{ role: 'user', content: 'x' }] }), (e) => e.kind === 'images' && /이미지를 받지 못합니다/.test(e.message));
+  });
+});

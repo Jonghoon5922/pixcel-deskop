@@ -2,7 +2,7 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'none'">
   <title>픽셀 데스크탑</title>
   <link rel="stylesheet" href="style.css">
 </head>
@@ -38,7 +38,9 @@
         <p id="status" role="status"></p>
       </div>
       <div id="slash" role="listbox" aria-label="스킬" hidden></div>
+      <div id="attached" class="attached" hidden></div>
       <form id="composer">
+        <button id="attach" class="quiet attach-btn" type="button" title="파일이나 이미지 붙이기 (끌어 놓거나 붙여 넣어도 됩니다)" aria-label="파일 붙이기">＋</button>
         <textarea id="input" rows="1" placeholder="무엇을 도와드릴까요?" aria-label="메시지"></textarea>
         <button id="submit" class="btn primary" type="submit">보내기</button>
       </form>

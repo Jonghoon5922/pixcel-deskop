@@ -59,7 +59,15 @@ export function toAnthropic(messages) {
     if (m.role === 'system') {
       if (text(m.content)) system.push(text(m.content));
     } else if (m.role === 'user') {
-      push('user', [{ type: 'text', text: text(m.content) || '(빈 메시지)' }]);
+      if (Array.isArray(m.content)) {
+        // 첨부 이미지: OpenAI 형식의 data: 주소를 Claude 이미지 블록으로 바꾼다
+        const blocks = m.content.flatMap((p) => {
+          if (p.type === 'text') return p.text ? [{ type: 'text', text: p.text }] : [];
+          const hit = /^data:([^;]+);base64,(.*)$/s.exec(p.image_url?.url || '');
+          return hit ? [{ type: 'image', source: { type: 'base64', media_type: hit[1], data: hit[2] } }] : [];
+        });
+        push('user', blocks.length ? blocks : [{ type: 'text', text: '(빈 메시지)' }]);
+      } else push('user', [{ type: 'text', text: text(m.content) || '(빈 메시지)' }]);
     } else if (m.role === 'tool') {
       push('user', [{ type: 'tool_result', tool_use_id: safeId(m.tool_call_id), content: text(m.content) || '(빈 결과)' }]);
     } else if (m.role === 'assistant') {
