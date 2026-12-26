@@ -497,6 +497,29 @@ const TOOLS = {
     },
   },
 
+  list_chats: {
+    chats: true,
+    def: def('list_chats', '사용자가 픽셀과 나눈 다른 대화의 목록을 최근 순으로 본다. 대화의 ID, 제목, 마지막 날짜, 폴더를 알려 준다. ask_chat 으로 말을 걸 대화를 고를 때 쓴다.', {
+      query: str('제목이나 내용에 들어 있는 낱말. 생략하면 최근 대화'),
+    }),
+    async run({ query }, { chats }) {
+      if (!chats) throw new ToolError('다른 대화를 볼 수 없습니다.');
+      return chats.describe(query);
+    },
+  },
+
+  ask_chat: {
+    chats: true,
+    def: def('ask_chat', '다른 대화의 픽셀에게 메시지를 보내고 답을 받는다. 그 대화는 자기 기록과 폴더를 바탕으로 답하고, 질문과 답이 그 대화에도 남는다. 상대는 이 대화를 모르므로 message 에 필요한 내용을 모두 적는다. 사용자의 승인을 받은 뒤 실행된다.', {
+      chat: str('list_chats 에 나온 대화 ID'),
+      message: str('보낼 메시지 전체'),
+    }, ['chat', 'message']),
+    // 실행은 agent.js 와 talk.js 가 맡는다. 그 대화에서 새 턴을 돌려야 하기 때문이다
+    async run() {
+      throw new ToolError('ask_chat 은 실행기에서만 처리합니다.');
+    },
+  },
+
   use_skill: {
     skill: true,
     def: def('use_skill', '스킬(일을 하는 방법을 정리한 안내서)의 본문을 불러온다. 시스템 프롬프트의 스킬 목록에 요청과 맞는 스킬이 있으면, 일을 시작하기 전에 먼저 부르고 그 안내를 따른다. file 을 넣으면 그 스킬 폴더의 파일을 읽는다.', {
@@ -624,6 +647,7 @@ export const CHOICES = {
   browser: { title: '브라우저 조작(열기·누르기·입력)', mode: 'ask' },
   memory: { title: '기억 남기기·지우기', mode: 'auto' },
   run_agent: { title: '하위 에이전트에게 맡기기', mode: 'auto' },
+  ask_chat: { title: '다른 대화에 말 걸기', mode: 'ask' },
 };
 // 기억 도구 두 개는 한 설정(memory)을 따른다
 // 브라우저 도구는 한 설정(browser)을 따르고, 지금 페이지를 다시 읽는 browser_read 는 늘 바로 실행한다
@@ -635,10 +659,11 @@ export const modeOf = (name, modes = {}) => {
 };
 
 /** 지금 모델에 줄 내장 도구. 폴더가 없으면 웹 도구만 남는다 */
-export function builtinDefs({ root, modes = {}, skills = false, agents = false, browser = false } = {}) {
+export function builtinDefs({ root, modes = {}, skills = false, agents = false, browser = false, chats = false } = {}) {
   const browserOff = !browser || modes.browser === 'off';
+  const chatsOff = !chats || modes.ask_chat === 'off'; // 말을 걸 수 없으면 목록도 주지 않는다
   return Object.values(TOOLS)
-    .filter((t) => (t.browser ? !browserOff : t.skill ? skills : t.agent ? agents : root || t.web || t.memory) && modeOf(t.def.function.name, modes) !== 'off')
+    .filter((t) => (t.browser ? !browserOff : t.chats ? !chatsOff : t.skill ? skills : t.agent ? agents : root || t.web || t.memory) && modeOf(t.def.function.name, modes) !== 'off')
     .map((t) => t.def);
 }
 

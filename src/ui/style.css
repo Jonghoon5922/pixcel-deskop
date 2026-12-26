@@ -119,6 +119,9 @@ button.chip { cursor: pointer; }
 .attach-btn { align-self: flex-end; font-size: 18px; line-height: 1; padding: 6px 8px; }
 body.dropping #composer { box-shadow: 0 -2px 0 var(--beanie), 0 2px 0 var(--beanie), -2px 0 0 var(--beanie), 2px 0 0 var(--beanie); }
 .user p { float: right; max-width: 82%; margin: 0; padding: 9px 14px; background: var(--suit-wash); border-radius: 3px; white-space: pre-wrap; overflow-wrap: anywhere; }
+/* 다른 대화에서 온 메시지의 출처와, 말을 건 대화로 가는 단추 */
+.user .chat-link { display: block; margin: 0 0 4px auto; padding: 2px 6px; font-size: 12px; }
+.tool > .chat-link { margin: 4px 0 6px 10px; padding: 2px 6px; font-size: 12px; }
 .user .edit-q { float: right; clear: both; margin-top: 2px; padding: 2px 6px; font-size: 12px; visibility: hidden; }
 .user:hover .edit-q, .user .edit-q:focus-visible { visibility: visible; }
 body.busy-chat .user .edit-q { display: none; }

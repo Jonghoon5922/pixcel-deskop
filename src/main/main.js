@@ -297,18 +297,36 @@ function state() {
   };
 }
 
-async function runChat(chat, profile, isNew, { approve } = {}) {
+/** 다른 대화에 말을 거는 도구가 이 앱에서 대화를 열고 실행하는 방법(core/talk.js) */
+const talkWith = (profile) => ({
+  busy: (id) => running.has(id),
+  load: getChat,
+  run: (chat, opts) => {
+    const done = runChat(chat, profile, false, opts);
+    send('agent', { chat: chat.id, type: 'asked', message: chat.messages.at(-1) });
+    sendState();
+    return done;
+  },
+});
+
+/** 대화의 마지막 질문에 답한다. signal 과 on 은 다른 대화가 말을 걸었을 때 그쪽에서 멈추고 진행을 보기 위한 것이다 */
+async function runChat(chat, profile, isNew, { approve, signal, on } = {}) {
   const ctl = new AbortController();
+  const abort = () => ctl.abort();
+  if (signal?.aborted) abort();
+  signal?.addEventListener('abort', abort, { once: true });
   running.set(chat.id, ctl);
   const alive = () => chats.get(chat.id) === chat; // 실행 중에 지운 대화를 되살리지 않는다
   const emit = (e) => {
     if (!alive()) return;
     if (e.type === 'message' || e.type === 'tool-end') store.save(chat);
     send('agent', { chat: chat.id, ...e });
+    on?.(e);
   };
   const firstInSession = !sessions.has(chat.id);
   sessions.add(chat.id);
-  const end = await ws.runTurn(chat, { profile, isNew, firstInSession, signal: ctl.signal, on: emit, approve: approve || ((info, signal) => askApproval(chat, info, signal)), alive });
+  const end = await ws.runTurn(chat, { profile, isNew, firstInSession, signal: ctl.signal, on: emit, approve: approve || ((info, signal) => askApproval(chat, info, signal)), alive, talk: talkWith(profile) });
+  signal?.removeEventListener('abort', abort);
   running.delete(chat.id);
   if (!alive()) return end;
   chat.lastError = end.status === 'error' ? end.error : undefined;

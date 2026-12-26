@@ -17,6 +17,7 @@ import { isDpapi, unprotect } from './secret.js';
 import { Browser } from './browser.js';
 import { compactChat, compactPolicy, cutPoint, tailCost } from './compact.js';
 import { addAttachment, removeAttachment } from './attach.js';
+import { Talk } from './talk.js';
 
 /** 데스크탑 앱의 사용자 데이터 폴더(Electron 의 appData/PixelDesktop). PIXEL_DESKTOP_DATA 가 있으면 그것을 쓴다 */
 export function dataDir(env = process.env) {
@@ -291,6 +292,8 @@ export class Workspace {
     // 훅이 붙인 문맥, 막힘 표시, 고른 스킬은 새 질문에서 다시 정한다
     const prompt = { role: 'user', content, _ts: Date.now() };
     if (old._attachments?.length) prompt._attachments = old._attachments;
+    // 다른 대화가 보낸 메시지에 다시 답할 때는 그 표시를 남긴다. 사용자가 고쳤으면 사용자의 질문이 된다
+    if (old._from && content === old.content) prompt._from = old._from;
     chat.messages[idx] = prompt;
     // 요약이 이 질문이나 그 뒤를 담고 있으면 더는 맞지 않으므로 버린다(필요하면 답하기 전에 다시 요약한다)
     if (chat.compact && chat.compact.upto > idx) delete chat.compact;
@@ -304,9 +307,10 @@ export class Workspace {
    * 마지막 사용자 메시지에 대한 답을 만든다. 실행 기록은 on(e) 으로 알리고, 끝나면 end 이벤트를 돌려준다.
    * opts: { profile, isNew, firstInSession, signal, on, approve(info, signal), modes, alive() }
    * alive() 가 false 면 하위 에이전트 기록을 저장하지 않는다(실행 중에 지운 대화).
+   * talk 를 주면({ busy, load, run }, talk.js 의 Talk) 다른 대화에 말을 거는 도구를 준다.
    * modes 를 주면 설정의 내장 도구 모드 대신 그것을 쓴다(CLI 의 이번 실행 동안만 허용 등).
    */
-  async runTurn(chat, { profile, isNew = false, firstInSession = true, signal, on = () => {}, approve, modes, alive = () => true }) {
+  async runTurn(chat, { profile, isNew = false, firstInSession = true, signal, on = () => {}, approve, modes, alive = () => true, talk = null }) {
     const hook = this.hooksFor(chat, profile);
     const builtin = modes || this.settings.builtin;
     try {
@@ -328,7 +332,7 @@ export class Workspace {
       const skills = await this.skillsFor(chat.folder);
       // "/이름 할 일" 로 사용자가 고른 스킬은 그 질문에 붙여 둔다. 이어지는 대화에서도 같은 안내를 보게 된다
       const slash = slashOf(prompt.content);
-      const picked = slash && skills.find((x) => x.name === slash.name && x.enabled && x.user);
+      const picked = slash && !prompt._from && skills.find((x) => x.name === slash.name && x.enabled && x.user);
       if (picked && !prompt._skill) {
         prompt._skill = picked.name;
         prompt._skillText = await skillBody(picked, slash.args);
@@ -353,6 +357,8 @@ export class Workspace {
         modes: builtin,
         fetch: this.fetch,
         browser: this.browser,
+        // 말을 걸려서 답하는 턴에서는 다시 말을 걸지 못한다. 대화끼리 끝없이 주고받지 않게 하기 위해서다
+        chats: talk && !prompt._from ? new Talk({ ...talk, store: this.store, from: chat, app: this.app }) : null,
         instructions: ins.text,
         memoryText: mem.text,
         memory: this.memoryOn() ? this.memory : null,

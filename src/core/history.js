@@ -104,6 +104,7 @@ export function toMarkdown(chat, { version = '' } = {}) {
     } else if (m.role === 'user') {
       turn++;
       lines.push('---', '', `## 질문 ${turn}`, '');
+      if (m._from) lines.push(`_(다른 대화 "${flat(m._from.title)}"에서 보낸 메시지)_`, '');
       const text = textOf(m.content).trim();
       if (text) lines.push(text, '');
       if (m._attachments?.length) lines.push(`첨부: ${m._attachments.map((a) => `${a.name}${a.kind === 'image' ? '(이미지)' : ''}`).join(', ')}`, '');

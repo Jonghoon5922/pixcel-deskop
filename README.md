@@ -99,6 +99,8 @@ vllm serve <모델> --enable-auto-tool-choice --tool-call-parser <파서>
 | `save_memory`, `delete_memory` | 다음 대화에서도 쓸 기억을 남기거나 지운다 | 바로 실행 |
 | `use_skill` | 스킬의 본문이나 스킬 폴더의 파일을 읽는다. 스킬이 있을 때만 넘긴다 | 바로 실행 |
 | `run_agent` | 하위 에이전트에게 일을 맡기고 결과만 받는다 | 바로 실행 |
+| `list_chats` | 저장된 다른 대화를 최근 순으로 보거나 낱말로 찾는다 | 바로 실행 |
+| `ask_chat` | 다른 대화에 메시지를 보내고 그 대화의 답을 받는다. 아래 [다른 대화에 말 걸기](#다른-대화에-말-걸기-2026-12-26) | 매번 확인 |
 
 - **도구와 훅** 창에서 작업 도구마다 **매번 확인**, **자동 허용**, **사용 안 함**을 고른다. 명령 실행은 승인 창에서 "항상 허용"을 주지 않는다.
 - 파일 도구는 연 폴더 밖이나 인증 정보로 보이는 파일(`.env`, `.pem` 등)을 다루지 않는다. 명령 실행은 폴더 제한을 받지 않으므로 승인할 때 명령을 꼭 읽는다.
@@ -215,6 +217,18 @@ description: 출장 보고서를 회사 양식으로 정리한다. 출장 내역
   ```
 - 하위 에이전트의 대화는 `conversations/<대화 ID>/subagents/<에이전트 ID>.json`에 따로 저장한다. Claude Code와 같은 자리라서 PixelCrew가 일하는 하위 에이전트 수를 셀 수 있다.
 - 훅: `run_agent`는 `Agent`(입력 `description`, `prompt`, `subagent_type`)로 나간다. 하위 에이전트가 시작하고 끝날 때 `SubagentStart`, `SubagentStop`(공통 값과 `agent_id`, `agent_type`, matcher는 에이전트 종류)을 보내고, 하위 에이전트 안의 도구 훅에도 `agent_id`, `agent_type`을 붙인다.
+
+## 다른 대화에 말 걸기 (2026-12-26)
+
+지금 대화의 픽셀이 저장된 다른 대화를 찾아 메시지를 보내고 답을 받아 온다(`src/core/talk.js`). 하위 에이전트는 빈 대화에서 시작하지만, 말을 걸린 대화는 자기 기록, 폴더, 지침을 아는 채로 답한다.
+
+- 모델은 `list_chats`로 대화를 고르고(ID 앞 8자리, 제목, 날짜, 폴더) `ask_chat`으로 보낸다. 답이 끝날 때까지 기다렸다가 도구 결과로 받는다. 답하는 모델은 말을 건 쪽과 같은 LLM 연결이다.
+- 질문과 답은 말을 걸린 대화에도 남는다. 그 메시지에는 `_from: { id, title }`을 붙여 사용자가 쓴 질문과 구분하고, 모델에게도 다른 대화의 픽셀이 보냈다고 알린다.
+- 기본은 **매번 확인**이다. 다른 대화의 내용이 이쪽으로 넘어오고 토큰을 쓰기 때문이다. 말을 걸린 대화가 도구를 쓰며 요청한 승인도 말을 건 대화에서 묻고, 어느 대화의 요청인지 보여 준다. **사용 안 함**으로 두면 `list_chats`도 주지 않는다.
+- 말을 걸려서 답하는 턴에는 이 두 도구를 주지 않는다. 대화끼리 끝없이 말을 주고받지 않게 하기 위해서다. 하위 에이전트에게도 주지 않는다.
+- 답하는 중인 대화(데스크탑이든 CLI든)에는 말을 걸지 못하고 그 사실을 모델에게 알린다. 멈추면 말을 걸린 대화의 답변도 함께 멈춘다.
+- 훅은 말을 걸린 대화의 `session_id`로도 `UserPromptSubmit`, `Stop` 등이 나간다. 그래서 PixelCrew에는 두 대화가 모두 일하는 것으로 보인다.
+- 데스크탑과 CLI에 저장된 대화만 대상이다. PixelCrew나 Claude Code의 세션에는 말을 걸지 못한다.
 
 ## MCP 도구 추가
 
@@ -347,7 +361,7 @@ pixel --input-format stream-json --output-format stream-json
 
 | 위치 | 역할 |
 |---|---|
-| `src/core/` | LLM 연결(`llm.js` OpenAI 호환, `anthropic.js` Claude API), 실행기, 내장 도구, 문서 추출, 저장(`store.js`), 데스크탑과 CLI가 함께 쓰는 실행 환경(`workspace.js`), 비밀 값 암호화(`secret.js`). Electron을 쓰지 않는다 |
+| `src/core/` | LLM 연결(`llm.js` OpenAI 호환, `anthropic.js` Claude API), 실행기, 내장 도구, 문서 추출, 저장(`store.js`), 데스크탑과 CLI가 함께 쓰는 실행 환경(`workspace.js`), 다른 대화에 말 걸기(`talk.js`), 비밀 값 암호화(`secret.js`). Electron을 쓰지 않는다 |
 | `src/main/` | 창, 화면과의 통신, 승인 창, 예전 키 옮기기, 업데이트, 예약 실행 |
 | `src/cli/` | 터미널 프로그램 `pixel` |
 | `src/ui/` | 채팅 화면. `crew-art.js`와 글꼴은 PixelCrew에서 복사했다 |
