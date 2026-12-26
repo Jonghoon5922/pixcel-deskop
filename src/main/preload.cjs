@@ -1,3 +1,4 @@
+// 화면이 앱에 부탁할 수 있는 일(window.pixel). 여기에 없는 것은 화면에서 부를 수 없다.
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const call = (name) => (...args) => ipcRenderer.invoke(name, ...args);
