@@ -32,7 +32,8 @@ export class Store {
     }
     this.settings = { profiles: [], activeProfile: null, lastFolder: null, mcp: [], builtin: {}, skillsOff: [], claudeSkills: false, ...saved };
     this.index = new Map(); // 대화 ID → 요약
-    this.mtimes = new Map(); // 대화 ID → 마지막으로 읽은 파일 시각
+    this.mtimes = new Map(); // 대화 ID → 목록에 반영한 파일 시각
+    this.loaded = new Map(); // 대화 ID → 대화를 통째로 읽거나 쓴 파일 시각(목록만 새로 고친 것과 구분한다)
     this.texts = new Map(); // 대화 ID → { mtime, entries } 찾기용 글(바뀐 대화만 다시 읽는다)
     this.refresh();
   }
@@ -63,7 +64,7 @@ export class Store {
   /** 마지막으로 읽거나 쓴 뒤에 다른 프로그램이 대화 파일을 바꿨는지 */
   changed(id) {
     try {
-      return fs.statSync(this.file(id)).mtimeMs !== this.mtimes.get(id);
+      return fs.statSync(this.file(id)).mtimeMs !== this.loaded.get(id);
     } catch {
       return false;
     }
@@ -144,7 +145,8 @@ export class Store {
     const c = readJson(file);
     if (c) {
       try {
-        this.mtimes.set(id, fs.statSync(file).mtimeMs);
+        const { mtimeMs } = fs.statSync(file);
+        this.loaded.set(id, mtimeMs);
       } catch { /* 방금 지워졌다 */ }
     }
     return c;
@@ -156,7 +158,9 @@ export class Store {
     writeJson(this.file(chat.id), chat);
     this.index.set(chat.id, summary(chat));
     try {
-      this.mtimes.set(chat.id, fs.statSync(this.file(chat.id)).mtimeMs);
+      const { mtimeMs } = fs.statSync(this.file(chat.id));
+      this.mtimes.set(chat.id, mtimeMs);
+      this.loaded.set(chat.id, mtimeMs);
     } catch { /* 저장 직후 지워졌다 */ }
   }
 
@@ -185,6 +189,7 @@ export class Store {
     fs.rmSync(path.join(this.chatDir, id), { recursive: true, force: true });
     this.index.delete(id);
     this.mtimes.delete(id);
+    this.loaded.delete(id);
     fs.rmSync(`${this.file(id).slice(0, -5)}.lock`, { force: true });
   }
 }
