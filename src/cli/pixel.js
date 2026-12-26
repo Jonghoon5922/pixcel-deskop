@@ -57,6 +57,8 @@ const LABEL = {
   run_command: (a) => `명령 실행: ${String(a.command || '').split('\n')[0].slice(0, 60)}`,
   web_fetch: (a) => `웹 가져오기: ${a.url || ''}`,
   run_agent: (a) => `하위 작업: ${a.description || ''}${a.agent && a.agent !== 'general' ? ` (${a.agent})` : ''}`,
+  list_chats: (a) => `대화 찾기: ${a.query || '최근 대화'}`,
+  ask_chat: (a) => `대화에 말 걸기: ${a.chat || ''}`,
   use_skill: (a) => `스킬: ${a.name || ''}${a.file ? ` · ${a.file}` : ''}`,
   save_memory: (a) => `기억하기: ${a.text || ''}`,
   delete_memory: (a) => `기억 지우기: ${a.text || ''}`,
@@ -115,6 +117,7 @@ function approvalText(a) {
   if (a.tool === 'browser_open') return `브라우저 창에서 이 주소를 엽니다\n${x.url}`;
   if (a.tool === 'browser_click') return `브라우저 창에서 이것을 누릅니다\n${x.element || ''} (${x.ref}번)`;
   if (a.tool === 'browser_type') return `브라우저 창의 입력 칸에 이 글을 넣습니다${x.submit ? '(넣은 뒤 Enter)' : ''}\n${x.element || ''} (${x.ref}번)\n${x.text}`;
+  if (a.tool === 'ask_chat') return `다른 대화 "${a.title}"에 이 메시지를 보냅니다\n${x.message}`;
   if (a.tool === 'browser_back') return '브라우저 창에서 이전 페이지로 돌아갑니다';
   if (a.tool === 'edit_file') {
     const lines = [];
@@ -299,6 +302,7 @@ class Session {
     this.screen = new Screen();
     this.think = false; // 생각 과정을 펼쳐 보일지(/think)
     this.ctl = null;
+    this.talked = new Map(); // 말을 건 다른 대화 ID → 대화(끝낼 때 SessionEnd 를 보낸다)
     this.approvals = new Map(); // stream-json 에서 답을 기다리는 승인 ID → resolve
   }
 
@@ -341,7 +345,7 @@ class Session {
     const body = approvalText(info)
       .split('\n')
       .map((l, i) => (i === 0 ? bold(l) : info.tool === 'edit_file' && /^[-+] /.test(l) ? color(l[0] === '-' ? 'bad' : 'good', l) : l));
-    out(`${this.view && !this.view.fresh ? '\n' : ''}${bar} ${color('beanie', bold('승인이 필요합니다'))}${info.agent ? dim(`  하위 작업: ${info.agent}`) : ''}\n${body.map((l) => `${bar} ${l}`).join('\n')}\n`);
+    out(`${this.view && !this.view.fresh ? '\n' : ''}${bar} ${color('beanie', bold('승인이 필요합니다'))}${info.from ? dim(`  다른 대화: ${info.from}`) : info.agent ? dim(`  하위 작업: ${info.agent}`) : ''}\n${body.map((l) => `${bar} ${l}`).join('\n')}\n`);
     const key2 = (k, t) => `${color('beanie', `[${k}]`)} ${t}`;
     const choices = noAlways ? `${key2('y', '실행')}  ${key2('n', '거부')}` : `${key2('y', '한 번')}  ${key2('a', '이번 실행 동안 항상')}  ${key2('n', '거부')}`;
     out(`${bar} ${choices}\n`);
@@ -386,6 +390,8 @@ class Session {
     const release = this.ws.store.lock(this.chat.id, 'pixel-cli');
     this.ctl = new AbortController();
     try {
+      // 그 사이에 데스크탑이나 다른 대화가 이 대화에 쓴 것이 있으면 다시 읽는다. 덮어써서 잃지 않기 위해서다
+      if (this.ws.store.changed(this.chat.id)) this.chat = { ...(this.ws.store.load(this.chat.id) || this.chat), folder: this.chat.folder };
       const prompt = { role: 'user', content, _ts: Date.now() };
       if (attachments.length) {
         prompt._attachments = attachments;
@@ -456,6 +462,7 @@ class Session {
         signal: this.ctl.signal,
         on,
         approve: (info, signal) => this.approve(info, signal),
+        talk: { load: (id) => this.ws.store.load(id), run: (chat, opts) => this.runOther(chat, opts) },
       });
       if (talk) this.view.finish(end, this.chat);
       this.started = true;
@@ -468,6 +475,25 @@ class Session {
       this.view?.close();
       this.view = null;
     }
+  }
+
+  /** 말을 건 다른 대화에서 한 턴을 돌린다(core/talk.js). 화면에는 진행만 보이고 답은 도구 결과로 돌아온다 */
+  async runOther(chat, { signal, approve, on }) {
+    const firstInSession = !this.talked.has(chat.id);
+    this.talked.set(chat.id, chat);
+    const end = await this.ws.runTurn(chat, {
+      profile: this.profile,
+      firstInSession,
+      signal,
+      approve,
+      on: (e) => {
+        if (e.type === 'message' || e.type === 'tool-end') this.ws.store.save(chat);
+        on(e);
+      },
+    });
+    chat.lastError = end.status === 'error' ? end.error : undefined;
+    this.ws.store.save(chat);
+    return end;
   }
 
   /** 앞의 대화를 직접 요약한다(/compact). 요약할 것이 없으면 null */
@@ -502,7 +528,9 @@ class Session {
   }
 
   async close() {
-    if (this.started) await Promise.race([this.ws.endSession(this.chat, this.profile), new Promise((r) => setTimeout(r, 3000))]).catch(() => {});
+    const ends = [...(this.started ? [this.chat] : []), ...this.talked.values()].map((c) => this.ws.endSession(c, this.profile));
+    this.talked.clear();
+    if (ends.length) await Promise.race([Promise.all(ends), new Promise((r) => setTimeout(r, 3000))]).catch(() => {});
   }
 }
 

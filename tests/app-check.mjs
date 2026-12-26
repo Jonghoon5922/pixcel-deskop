@@ -62,6 +62,15 @@ const llm = await fakeLlm((b) => {
   if (b.tools?.[0].function.name === 'get_office_code') return { calls: [['get_office_code', { office: '서울' }]] };
   if (last.content?.includes('"확인"')) return { text: '확인' };
   const asked = b.messages.findLast((m) => m.role === 'user').content;
+  if (asked.includes('일하는 픽셀이 보낸 메시지')) {
+    // 말을 걸린 대화: 승인이 필요한 도구를 한 번 쓰고 답한다
+    return last.role === 'tool' ? { text: '그 대화의 답: 1박 12만 원' } : { calls: [['run_command', { command: 'echo talk-ok' }]] };
+  }
+  if (asked.includes('국내 대화에 물어봐')) {
+    if (last.role !== 'tool') return { calls: [['list_chats', { query: '국내' }]] };
+    const id = last.content.match(/\[([0-9a-f]{8})\] 국내/)?.[1];
+    return id ? { calls: [['ask_chat', { chat: id, message: '한도만 다시 알려 줘' }]] } : { text: `전달: ${last.content}` };
+  }
   if (asked.includes('예약 기록')) return last.role === 'tool' ? { text: `예약 끝: ${last.content.slice(0, 40)}` } : { calls: [['run_command', { command: 'echo yeyak-ok' }]] };
   if (asked.includes('포털에서')) {
     if (last.role !== 'tool') return { calls: [['browser_open', { url: siteUrl }]] };
@@ -463,7 +472,7 @@ try {
   assert.match(await js(`document.getElementById('log').innerText`), /목록: qwen-test/);
 
   await click('#tools');
-  await until(`document.getElementById('mcp-dlg').open && document.querySelectorAll('#builtin-list select').length === 7`, '내장 도구 설정');
+  await until(`document.getElementById('mcp-dlg').open && document.querySelectorAll('#builtin-list select').length === 8`, '내장 도구 설정');
   await js(`{ const s = document.querySelector('#builtin-list select'); s.value = 'auto'; s.dispatchEvent(new Event('change')); }`);
   await sleep(300);
   assert.match(await fs.readFile(path.join(data, 'settings.json'), 'utf8'), /"write_file": "auto"/);
@@ -530,6 +539,27 @@ try {
   await shot('21-하위에이전트');
   const subChat = (await fs.readdir(path.join(data, 'conversations'), { withFileTypes: true })).find((d) => d.isDirectory());
   assert.equal((await fs.readdir(path.join(data, 'conversations', subChat.name, 'subagents'))).length, 2, '하위 에이전트 대화를 따로 저장한다');
+
+  // 다른 대화에 말 걸기: 보내기 전에 묻고, 그 대화가 요청한 승인도 여기서 묻고, 답을 받아 온다
+  await click('#new-chat');
+  await type('input', '국내 대화에 물어봐');
+  await click('#submit');
+  await until(`document.querySelector('.approve')?.textContent.includes('이 메시지를 보냅니다')`, '말 걸기 승인');
+  assert.match(await js(`document.querySelector('.approve').innerText`), /다른 대화 "국내[^"]*"에 이 메시지를 보냅니다[\s\S]*한도만 다시 알려 줘/);
+  await shot('21a-말걸기승인');
+  await click('.approve .btn.primary');
+  await until(`document.querySelector('.approve')?.textContent.includes('의 요청')`, '말을 건 대화의 승인');
+  assert.match(await js(`document.querySelector('.approve').innerText`), /다른 대화 "국내[^"]*"의 요청[\s\S]*echo talk-ok/);
+  await click('.approve .btn.primary');
+  await until(`document.getElementById('status').textContent === '다 했습니다'`, '말 걸기 답변 끝');
+  assert.match(await js(`document.querySelector('#log > .answer').innerText`), /전달: 그 대화의 답: 1박 12만 원/);
+  await js(`{ document.querySelector('#log details.work').open = true; [...document.querySelectorAll('#log details.tool')].at(-1).open = true; }`);
+  await shot('21b-말걸기답');
+  await click('#log .tool .chat-link');
+  await until(`document.querySelector('#log .user > .chat-link')`, '말을 건 대화 열기');
+  assert.equal(await js(`[...document.querySelectorAll('#log .user')].at(-1).querySelector('.chat-link').textContent`), '다른 대화 "국내 대화에 물어봐"에서 보냄');
+  assert.match(await js(`[...document.querySelectorAll('#log > .answer')].at(-1).innerText`), /그 대화의 답/);
+  await shot('21c-받은대화');
 
   // 원격 MCP 서버(HTTP): 토큰 헤더를 암호화해 저장하고 연결한다
   const remote = await fakeHttpMcp({ token: 'remote-secret-token' });

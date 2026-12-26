@@ -72,8 +72,18 @@ function attachChip(a, chatId, onRemove) {
 }
 const sizeText = (n) => (n >= 1048576 ? `${(n / 1048576).toFixed(1)}MB` : n >= 1024 ? `${Math.round(n / 1024)}KB` : `${n}B`);
 
-function addUser(text, blocked, attachments, chatId = chat?.id) {
+/** 다른 대화를 여는 단추. 지워진 대화면 알린다 */
+function chatLink(id, text) {
+  const b = el('button', 'quiet chat-link', text);
+  b.type = 'button';
+  b.onclick = () => openChat(id).catch((e) => say(e.message, 'stuck', 4000));
+  return b;
+}
+
+/** from 은 이 메시지를 보낸 다른 대화({ id, title }). 사용자가 쓴 질문이면 없다 */
+function addUser(text, blocked, attachments, chatId = chat?.id, from = null) {
   const row = el('div', blocked ? 'user blocked' : 'user');
+  if (from) row.append(chatLink(from.id, `다른 대화 "${from.title}"에서 보냄`));
   if (attachments?.length) {
     const files = el('div', 'user-files');
     files.append(...attachments.map((a) => attachChip(a, chatId)));
@@ -239,6 +249,8 @@ const LABEL = {
   run_command: (a) => `명령 실행: ${String(a.command || '').split('\n')[0].slice(0, 60)}`,
   web_fetch: (a) => `웹 가져오기: ${a.url || ''}`,
   run_agent: (a) => `하위 작업: ${a.description || ''}${a.agent && a.agent !== 'general' ? ` (${a.agent})` : ''}`,
+  list_chats: (a) => `대화 찾기: ${a.query || '최근 대화'}`,
+  ask_chat: (a) => `대화에 말 걸기: ${a.chat || ''}`,
   use_skill: (a) => `스킬: ${a.name || ''}${a.file ? ` · ${a.file}` : ''}`,
   save_memory: (a) => `기억하기: ${a.text || ''}`,
   delete_memory: (a) => `기억 지우기: ${a.text || ''}`,
@@ -249,11 +261,12 @@ const LABEL = {
   browser_back: () => '브라우저 뒤로',
 };
 // 무언가를 바꾸거나 밖으로 나가는 내장 도구. 입력값을 펼쳐 볼 수 있게 하고, 캐릭터는 망치질을 한다
-const ACTION = new Set(['write_file', 'edit_file', 'run_command', 'web_fetch', 'run_agent', 'browser_open', 'browser_click', 'browser_type', 'browser_back']);
+const ACTION = new Set(['write_file', 'edit_file', 'run_command', 'web_fetch', 'run_agent', 'ask_chat', 'browser_open', 'browser_click', 'browser_type', 'browser_back']);
 const toolLabel = (name, args, label) => label || (Object.hasOwn(LABEL, name) ? LABEL[name](args || {}) : `알 수 없는 도구: ${name}`);
 
 function addTool(id, name, args, label) {
   const row = el('details', 'tool wait');
+  row.dataset.name = name;
   const sum = el('summary');
   sum.append(el('span', 'what', toolLabel(name, args, label)), el('span', 'got', ''));
   // 외부 도구와 작업 도구는 무엇을 넘겼는지도 펼쳐 볼 수 있게 한다
@@ -276,6 +289,7 @@ function endTool(m) {
   // 하위 에이전트는 무엇을 했는지 먼저 보여 준다
   const steps = m._steps?.length ? `한 일:\n${m._steps.map((x) => `- ${toolLabel(x.name, x.args, x.label)}${x.summary ? ` (${x.summary})` : ''}`).join('\n')}\n\n` : '';
   row.querySelector('pre').textContent = row.dataset.args ? `입력:\n${row.dataset.args}\n\n${steps}결과:\n${m.content}` : steps + m.content;
+  if (m._chat && !row.querySelector('.chat-link')) row.append(chatLink(m._chat.id, '그 대화 열기'));
 }
 
 /** 외부 도구를 실행해도 되는지 묻는다. 모델이 정한 입력값을 빠짐없이 보여 준다 */
@@ -289,6 +303,7 @@ function approvalBody(a) {
   if (a.tool === 'browser_open') return ['브라우저 창에서 이 주소를 엽니다', el('pre', '', x.url)];
   if (a.tool === 'browser_click') return ['브라우저 창에서 이것을 누릅니다', el('pre', '', `${x.element || ''} (${x.ref}번)`)];
   if (a.tool === 'browser_type') return [`브라우저 창의 입력 칸에 이 글을 넣습니다${x.submit ? '(넣은 뒤 Enter)' : ''}`, el('pre', '', `${x.element || ''} (${x.ref}번)\n${x.text}`)];
+  if (a.tool === 'ask_chat') return [`다른 대화 "${a.title}"에 이 메시지를 보냅니다`, el('pre', '', x.message)];
   if (a.tool === 'browser_back') return ['브라우저 창에서 이전 페이지로 돌아갑니다', el('pre', '', '뒤로')];
   if (a.tool === 'edit_file') {
     const pre = el('pre', 'diff');
@@ -304,7 +319,7 @@ function addApproval(a) {
   const box = el('div', 'approve');
   box.dataset.id = a.id;
   const [what, body] = approvalBody(a);
-  box.append(el('b', '', a.builtin ? '이 작업을 실행할까요?' : '이 도구를 실행할까요?'), el('p', '', a.agent ? `하위 작업 "${a.agent}"의 요청 · ${what}` : what), body);
+  box.append(el('b', '', a.builtin ? '이 작업을 실행할까요?' : '이 도구를 실행할까요?'), el('p', '', a.from ? `다른 대화 "${a.from}"의 요청 · ${what}` : a.agent ? `하위 작업 "${a.agent}"의 요청 · ${what}` : what), body);
   const row = el('div', 'row');
   const answers = [['once', '이번만 허용', 'btn primary'], ['always', a.builtin ? '이 도구는 항상 허용' : '항상 허용', 'btn'], ['deny', '거부', 'quiet danger']].filter(([k]) => !(k === 'always' && a.noAlways));
   for (const [answer, text, cls] of answers) {
@@ -734,7 +749,7 @@ function drawMessage(m) {
   if (m.role === 'user') {
     closeWork();
     turnStart = m._ts || 0;
-    return addUser(m.content, m._blocked, m._attachments);
+    return addUser(m.content, m._blocked, m._attachments, chat?.id, m._from);
   }
   if (m.role === 'tool') return endTool(m);
   for (const c of m.tool_calls || []) {
@@ -851,11 +866,21 @@ window.pixel.onAgent(async (e) => {
     busy.delete(e.chat);
     state = await ask('state');
   }
+  if (e.type === 'asked') busy.add(e.chat);
   if (e.chat !== chat?.id) {
     if (e.type === 'end') renderChrome();
     return;
   }
-  if (e.type === 'delta') {
+  if (e.type === 'asked') {
+    // 보고 있는 대화에 다른 대화가 말을 걸었다. 직접 보낸 질문처럼 그린다
+    log.querySelectorAll('.problem').forEach((n) => n.remove());
+    closeWork();
+    turnStart = e.message._ts;
+    markRetry();
+    addUser(e.message.content, null, null, e.chat, e.message._from);
+    say('다른 대화의 메시지에 답하고 있습니다', 'type');
+    renderChrome();
+  } else if (e.type === 'delta') {
     live ||= { text: '', reasoning: '' };
     live.text += e.text;
     live.reasoning += e.reasoning;
@@ -875,7 +900,7 @@ window.pixel.onAgent(async (e) => {
     const row = toolRows.get(e.parent);
     const what = toolLabel(e.name, e.args, e.label);
     if (row) row.querySelector('.got').textContent = `→ ${what}`;
-    say(`하위 작업: ${what}`, 'type');
+    say(`${row?.dataset.name === 'ask_chat' ? '다른 대화' : '하위 작업'}: ${what}`, 'type');
   } else if (e.type === 'compact') {
     if (e.phase === 'start') say('앞의 대화를 요약하고 있습니다', 'type');
     else if (e.phase === 'end') {

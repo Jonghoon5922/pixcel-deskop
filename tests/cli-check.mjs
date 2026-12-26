@@ -25,6 +25,8 @@ const llm = await fakeLlm((b) => {
   const q = users.at(-1).content;
   if (typeof last.content === 'string' && last.content.includes('<attachment name="메모.txt">')) return { text: `첨부를 읽었습니다: ${/회의는 \d시/.exec(last.content)[0]}` };
   if (Array.isArray(last.content)) return { text: `이미지 ${last.content.length - 1}장을 받았습니다.` };
+  if (q.includes('일하는 픽셀이 보낸 메시지')) return { text: '그 대화가 답했습니다' };
+  if (q.includes('두 번째 이름 대화에')) return last.role === 'tool' ? { text: `전달: ${last.content}` } : { calls: [['ask_chat', { chat: '두 번째 이름', message: '잘 지내?' }]] };
   if (last.role === 'tool') return { text: `도구 결과를 봤습니다: ${String(last.content).slice(0, 40)}` };
   if (q.includes('기록')) return { text: `질문 ${users.length}개를 받았습니다.` };
   if (q.includes('메모')) return { calls: [['read_document', { path: '메모.txt' }]] };
@@ -257,6 +259,16 @@ try {
   r = await run(['list']);
   assert.match(r.stdout, /두 번째 이름/);
   assert.doesNotMatch(r.stdout, /인사 모음/);
+
+  // 다른 대화에 말 걸기: 묻지 않고 실행하게 하지 않으면 보내지 않고, 대화형에서는 터미널에서 묻는다
+  r = await run(['-p', '두 번째 이름 대화에 안부를 물어봐']);
+  assert.match(r.stderr, /승인이 필요한 도구를 실행하지 않았습니다: 대화에 말 걸기: 두 번째 이름/);
+  r = await run([], { input: '두 번째 이름 대화에 안부를 물어봐\ny\n/exit\n' });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /다른 대화 "두 번째 이름"에 이 메시지를 보냅니다[\s\S]*잘 지내\?/);
+  assert.match(r.stdout, /전달: 그 대화가 답했습니다/);
+  const talked = JSON.parse((await run(['search', '잘 지내', '--json'])).stdout);
+  assert.equal(talked[0].title, '두 번째 이름', '질문과 답이 그 대화에 남는다');
 
   console.log('CLI 점검 통과');
 } finally {

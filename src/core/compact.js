@@ -36,7 +36,7 @@ function line(m) {
   if (m._blocked) return '';
   if (m.role === 'user') {
     const att = (m._attachments || []).map((a) => `${a.kind === 'image' ? '이미지' : '파일'} ${a.name}`).join(', ');
-    return `[사용자${m._hook ? '(훅)' : ''}] ${clip(String(m.content || ''), TEXT_CHARS)}${att ? `\n[첨부: ${att}]` : ''}`;
+    return `[${m._from ? `다른 대화 "${m._from.title}"의 픽셀` : `사용자${m._hook ? '(훅)' : ''}`}] ${clip(String(m.content || ''), TEXT_CHARS)}${att ? `\n[첨부: ${att}]` : ''}`;
   }
   if (m.role === 'assistant') {
     const out = [];
