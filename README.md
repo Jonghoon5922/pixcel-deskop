@@ -20,13 +20,14 @@ npx electron tests/live-check.mjs [시나리오]    # 앱에 등록한 실제 LL
 ## 설치 파일 만들기
 
 ```bash
-npm run dist     # 아이콘을 만들고 dist/PixelDesktop-Setup-<버전>.exe 를 만든다
+npm run dist     # 시험이 모두 통과하면 아이콘과 dist/PixelDesktop-Setup-<버전>.exe 를 만든다
 PIXEL_APP_EXE=dist/win-unpacked/PixelDesktop.exe node tests/app-check.mjs   # 포장된 앱을 점검
 ```
 
 - electron-builder의 NSIS 원클릭 설치 파일이다. 사용자 폴더(`%LOCALAPPDATA%\Programs\pixel-desktop`)에 관리자 권한 없이 설치하고, 시작 메뉴와 바탕 화면에 **픽셀 데스크탑** 바로 가기를 만든다. 설정과 대화는 소스 실행과 같은 `%APPDATA%\PixelDesktop`을 쓰고, 제거해도 남는다.
 - 아이콘(`build/icon.ico`, 창 아이콘 `src/main/icon.png`)은 `scripts/make-icon.js`가 크루 그림에서 만든다. PixelCrew 아이콘과 구분되게 작업복을 파란색으로 칠한다.
 - 코드 서명은 하지 않는다. 처음 실행할 때 SmartScreen 경고가 뜰 수 있다.
+- `scripts/build.js`가 만든 커밋, 저장소 주소(계정·토큰은 뗀다), 커밋하지 않은 변경이 있었는지를 설치본 `package.json`의 `pixelDesktopBuild`에 적는다. 설치본이 어느 소스에서 나왔는지 알기 위해서다. `npx electron-builder`로 바로 만들면 이 정보가 빠진다.
 - 버전은 `package.json`의 `version`을 올린 뒤 만든다.
 
 ### 자동 업데이트
@@ -41,17 +42,17 @@ PIXEL_APP_EXE=dist/win-unpacked/PixelDesktop.exe node tests/app-check.mjs   # �
 
 **배포 순서:**
 
-1. `package.json`의 `version`을 올리고 `npm run dist`를 실행한다.
+1. 버전을 올려 커밋하고 `main`에 푸시한 뒤([버전 규칙](CONTRIBUTING.md#버전)) `npm run dist`를 실행한다. 시험이 하나라도 실패하면 설치 파일을 만들지 않는다.
 2. 포장된 앱을 점검한다(위 명령).
 3. 새 버전이 옛 버전을 실제로 업데이트하는지 본다. 옛 설치 파일과 새 `dist` 폴더를 주면, 옛 버전을 설치하고 로컬 서버로 업데이트한 뒤 제거한다.
 
    ```bash
    node tests/update-check.mjs <옛 PixelDesktop-Setup.exe> dist
    ```
-4. 릴리스에 설치 파일, `.blockmap`, `latest.yml` 세 파일을 함께 올린다. `latest.yml`이 없으면 앱이 새 버전을 찾지 못한다.
+4. 릴리스에 설치 파일, `.blockmap`, `latest.yml` 세 파일을 함께 올린다. `latest.yml`이 없으면 앱이 새 버전을 찾지 못한다. `--target`으로 만든 커밋에 태그를 단다. `npm run dist`가 끝날 때 커밋을 채운 명령을 보여 준다.
 
    ```bash
-   gh release create v<버전> dist/PixelDesktop-Setup-<버전>.exe dist/PixelDesktop-Setup-<버전>.exe.blockmap dist/latest.yml
+   gh release create v<버전> dist/PixelDesktop-Setup-<버전>.exe dist/PixelDesktop-Setup-<버전>.exe.blockmap dist/latest.yml --target <커밋> --title v<버전>
    ```
 
 ## vLLM 서버 준비
