@@ -44,6 +44,7 @@ contextBridge.exposeInMainWorld('pixel', {
   mcpTool: call('mcp-tool'),
   builtinState: call('builtin-state'),
   builtinMode: call('builtin-mode'),
+  notify: call('notify'),
   contextState: call('context-state'),
   skillState: call('skill-state'),
   skillToggle: call('skill-toggle'),

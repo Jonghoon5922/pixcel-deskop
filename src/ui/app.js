@@ -1469,6 +1469,7 @@ function renderBuiltin(list) {
     box.append(row);
   }
 }
+$('notify').onchange = () => ask('notify', $('notify').checked);
 window.pixel.onBuiltin((list) => { if (mcpDlg.open) renderBuiltin(list); });
 
 // ---------- 지침과 기억 ----------
@@ -1572,6 +1573,7 @@ $('agent-open').onclick = () => ask('skillOpen', 'agents').catch((e) => mcpPrevi
 
 $('tools').onclick = async () => {
   renderBuiltin(await ask('builtinState'));
+  $('notify').checked = await ask('notify');
   renderSkills(await ask('skillState'));
   renderMcp(await ask('mcpState'));
   hookResult('');
