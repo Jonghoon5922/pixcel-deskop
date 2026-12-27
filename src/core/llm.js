@@ -42,7 +42,12 @@ function errorText(body) {
   }
 }
 
+/** 오류에 HTTP 상태와 서버가 적은 까닭을 함께 남긴다. 다시 보낼지, 입력값을 바꿔 보낼지 정하는 데 쓴다 */
 function httpError(status, body) {
+  return Object.assign(describeError(status, body), { status, detail: errorText(body) });
+}
+
+function describeError(status, body) {
   const detail = errorText(body).replace(/\s+/g, ' ').trim().slice(0, 400);
   const tail = detail ? `\n서버 응답: ${detail}` : '';
   if (/tool-call-parser|auto-tool-choice|tool choice requires|does not support tools/i.test(detail)) {
@@ -118,20 +123,76 @@ async function* sseData(body) {
   if (last.startsWith('data:')) yield last.slice(5).trim();
 }
 
+// ---------- 다시 보내기 ----------
+// 서버가 잠깐 바쁘거나 연결이 끊긴 때만 다시 보낸다. 500 은 같은 요청이면 또 나는 경우가 많고,
+// 꺼진 서버(ECONNREFUSED)는 기다려도 소용없으므로 바로 알린다.
+
+const RETRY_STATUS = new Set([429, 502, 503, 504, 529]);
+const RETRY_CONNECT = /ECONNRESET|EPIPE|UND_ERR_SOCKET|other side closed|ERR_CONNECTION_(RESET|CLOSED)|ERR_EMPTY_RESPONSE|ERR_NETWORK_CHANGED/i;
+const RETRY_WAITS = [1000, 3000];
+const RETRY_AFTER_MAX = 20_000;
+
+/** 다시 보내기 전에 기다릴 시간(ms). 다시 보내지 않을 오류면 null */
+export function retryWait(e, tries, waits = RETRY_WAITS) {
+  // again 은 답변이 오기 전에 난 오류에만 붙는다. 이미 화면에 보인 글을 두 번 받지 않기 위해서다
+  if (tries >= waits.length || !e.again) return null;
+  if (e.kind === 'connect') return waits[tries];
+  if (!RETRY_STATUS.has(e.status) || /insufficient_quota|exceeded your current quota/i.test(e.detail || '')) return null;
+  // 서버가 정해 준 시간이 너무 길면 말없이 기다리지 않고 오류를 보여 준다
+  if (e.retryAfter > RETRY_AFTER_MAX) return null;
+  return Math.max(waits[tries], e.retryAfter || 0);
+}
+
+function retryAfterMs(value) {
+  if (!value) return 0;
+  const ms = /^\s*[\d.]+\s*$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+  return ms > 0 ? ms : 0;
+}
+
+const wait = (ms, signal) =>
+  new Promise((resolve, reject) => {
+    const stop = () => {
+      clearTimeout(timer);
+      reject(new DOMException('취소됨', 'AbortError'));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', stop);
+      resolve();
+    }, ms);
+    if (signal?.aborted) stop();
+    else signal?.addEventListener('abort', stop, { once: true });
+  });
+
 export class LlmClient {
-  constructor({ baseUrl, model, apiKey, fetch = globalThis.fetch, idleMs = 180_000 }) {
+  constructor({ baseUrl, model, apiKey, fetch = globalThis.fetch, idleMs = 180_000, retryWaits = RETRY_WAITS }) {
     this.baseUrl = normalizeBaseUrl(baseUrl);
     this.model = model;
     this.apiKey = apiKey;
     this.fetch = fetch;
     this.idleMs = idleMs;
+    this.retryWaits = retryWaits;
+    this.limitName = 'max_tokens'; // 답변 길이 한도의 이름. 서버가 받지 않으면 max_completion_tokens 로 바꾼다
+  }
+
+  /** 잠깐 난 오류면 조금 기다렸다가 다시 보낸다. 답변이 오기 시작한 뒤의 오류는 다시 보내지 않는다 */
+  async #request(...args) {
+    for (let tries = 0; ; tries++) {
+      try {
+        return await this.#once(...args);
+      } catch (e) {
+        const ms = retryWait(e, tries, this.retryWaits);
+        if (ms === null) throw e;
+        await wait(ms, args[2]);
+      }
+    }
   }
 
   /** 응답이 idleMs 동안 멈추면 끊는다. use(res, touch) 안에서 조각을 받을 때마다 touch 를 부른다 */
-  async #request(path, init, signal, use) {
+  async #once(path, init, signal, use) {
     const ctl = new AbortController();
     let timedOut = false;
     let timer;
+    let answered = false;
     const touch = () => {
       clearTimeout(timer);
       timer = setTimeout(() => { timedOut = true; ctl.abort(); }, this.idleMs);
@@ -146,14 +207,15 @@ export class LlmClient {
       // 리다이렉트를 따라가면 대화와 키가 등록하지 않은 서버로 갈 수 있다
       const fetch = this.fetch;
       const res = await fetch(/^https?:/.test(path) ? path : this.baseUrl + path, { ...init, headers, signal: ctl.signal, redirect: 'error' });
-      if (!res.ok) throw httpError(res.status, await res.text());
+      answered = true;
+      if (!res.ok) throw Object.assign(httpError(res.status, await res.text()), { again: true, retryAfter: retryAfterMs(res.headers.get('retry-after')) });
       return await use(res, touch);
     } catch (e) {
       if (signal?.aborted) throw new DOMException('취소됨', 'AbortError');
       if (timedOut) throw new LlmError('timeout', `서버가 ${Math.round(this.idleMs / 1000)}초 동안 응답하지 않았습니다.`);
       if (e instanceof LlmError) throw e;
       const why = e.cause?.code || e.cause?.message || e.message;
-      throw new LlmError('connect', `서버에 연결할 수 없습니다. 주소와 포트, 방화벽이나 VPN을 확인해 주세요.\n원인: ${why}`);
+      throw Object.assign(new LlmError('connect', `서버에 연결할 수 없습니다. 주소와 포트, 방화벽이나 VPN을 확인해 주세요.\n원인: ${why}`), { again: !answered && RETRY_CONNECT.test(why) });
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
@@ -178,13 +240,24 @@ export class LlmClient {
   }
 
   /** 돌려주는 값: { text, reasoning, toolCalls: [{ id, name, arguments }], usage, finish } */
-  chat({ messages, tools, stream = true, includeUsage = true, maxTokens, signal, onDelta = () => {} }) {
+  async chat(opts) {
+    try {
+      return await this.#chat(opts);
+    } catch (e) {
+      // OpenAI 의 추론 모델은 max_tokens 를 거절하고, 예전 호환 서버는 max_completion_tokens 를 모른다. 거절할 때만 바꾼다
+      if (!opts.maxTokens || this.limitName !== 'max_tokens' || e.status !== 400 || !/max_completion_tokens/.test(e.detail || '')) throw e;
+      this.limitName = 'max_completion_tokens';
+      return this.#chat(opts);
+    }
+  }
+
+  #chat({ messages, tools, stream = true, includeUsage = true, maxTokens, signal, onDelta = () => {} }) {
     const body = { model: this.model, messages, stream };
     if (tools?.length) {
       body.tools = tools;
       body.tool_choice = 'auto';
     }
-    if (maxTokens) body.max_tokens = maxTokens;
+    if (maxTokens) body[this.limitName] = maxTokens;
     if (stream && includeUsage) body.stream_options = { include_usage: true };
     const init = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
     return this.#request('/chat/completions', init, signal, async (res, touch) => {

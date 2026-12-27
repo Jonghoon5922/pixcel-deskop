@@ -10,7 +10,8 @@ import { extract } from './documents.js';
 export const IMAGE_TYPES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp' };
 const MAX_IMAGE = 10 * 1024 * 1024;
 const MAX_FILE = 50 * 1024 * 1024;
-const MAX_TEXT = 200_000; // 뽑아 둘 글의 최대 길이(자)
+const MAX_TEXT = 5_000_000; // 뽑아 둘 글의 최대 길이(자)
+const MAX_COST = 200_000; // 문서 하나를 어림잡는 토큰 수의 한도. 보낼 때는 문맥에 맞게 자른다
 export const IMAGE_COST = 800; // 이미지 한 장을 어림잡는 토큰 수
 export const MAX_FILES = 10;
 
@@ -98,12 +99,24 @@ export async function removeAttachment(dir, a) {
 
 /** 첨부를 어림잡은 토큰 수 */
 export function attachmentCost(list = []) {
-  return list.reduce((n, a) => n + (a.kind === 'image' ? IMAGE_COST : Math.min(a.chars || 0, MAX_TEXT)), 0);
+  return list.reduce((n, a) => n + (a.kind === 'image' ? IMAGE_COST : Math.min(a.chars || 0, MAX_COST)), 0);
 }
+
+/** 모델이 붙인 파일을 가리키는 이름. 같은 이름이 여럿이면 ID 를 쓴다 */
+export const attachmentRef = (a, all) => (all.filter((x) => x.name === a.name).length > 1 ? a.id : a.name);
+
+/** 모델이 적은 이름이나 ID 로 붙인 파일을 찾는다. 이름이 같으면 나중에 붙인 것을 쓴다 */
+export function findAttachment(all, ref) {
+  const same = (x) => String(x).normalize('NFC').trim();
+  return all.findLast((a) => a.id === same(ref) || same(a.name) === same(ref)) || null;
+}
+
+/** 붙인 문서에서 뽑아 둔 글 */
+export const attachmentText = (a) => fs.readFileSync(a.textPath, 'utf8');
 
 const readText = (a) => {
   try {
-    return fs.readFileSync(a.textPath, 'utf8');
+    return attachmentText(a);
   } catch {
     return '[첨부 파일을 찾을 수 없습니다. 지워졌을 수 있습니다.]';
   }
@@ -112,15 +125,19 @@ const readText = (a) => {
 /**
  * 모델에 보낼 질문 내용. 문서는 <attachment> 로 글에 붙이고, 이미지는 OpenAI 형식의 image_url 조각으로 붙인다.
  * images 가 false 면 이미지 대신 이름만 적는다(오래된 질문의 이미지로 문맥을 채우지 않게). maxChars 는 문서 글 전체의 한도다.
+ * refOf 를 주면 잘린 문서의 나머지를 read_attachment 로 읽는 법을 적는다.
  */
-export function withAttachments(text, list = [], { images = true, maxChars = 50_000 } = {}) {
+export function withAttachments(text, list = [], { images = true, maxChars = 50_000, refOf = null } = {}) {
   const files = list.filter((a) => a.kind === 'file');
   const pics = list.filter((a) => a.kind === 'image');
   let out = text || '';
   const each = Math.max(500, Math.floor(maxChars / Math.max(1, files.length)));
   for (const f of files) {
     let body = readText(f);
-    if (body.length > each) body = `${body.slice(0, each)}\n[문맥 길이 때문에 뒷부분을 생략했습니다. 전체 ${f.chars?.toLocaleString('ko') || body.length}자]`;
+    if (body.length > each) {
+      const more = refOf ? `. 이어서 읽으려면 read_attachment 를 name="${refOf(f)}", offset=${each} 로 부릅니다` : '';
+      body = `${body.slice(0, each)}\n[문맥 길이 때문에 뒷부분을 생략했습니다. 전체 ${f.chars?.toLocaleString('ko') || body.length}자${more}]`;
+    }
     out += `${out ? '\n\n' : ''}<attachment name="${f.name}">\n${body}\n</attachment>`;
   }
   if (!pics.length) return out;

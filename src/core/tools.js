@@ -4,8 +4,10 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { extract, DocumentError, OFFICE } from './documents.js';
+import { attachmentRef, attachmentText, findAttachment } from './attach.js';
 import { killTree } from './proc.js';
 import { BrowserError } from './browser.js';
+import { decodeExact, encodeText, EncodingError, ENCODING_NAMES } from './encoding.js';
 
 export class ToolError extends Error {}
 
@@ -86,6 +88,18 @@ async function resolveTarget(root, input) {
 const BINARY = /\.(pdf|docx?|xlsx?|pptx?|hwpx?|zip|7z|rar|gz|exe|dll|png|jpe?g|gif|bmp|webp|ico|mp3|mp4|wav|avi|mov)$/i;
 const MAX_EDIT = 5 * 1048576;
 const lineCount = (t) => (t ? t.split('\n').length - (t.endsWith('\n') ? 1 : 0) : 0);
+
+/** 글을 파일의 인코딩으로 바꾼다. 담을 수 없는 글자가 있으면 파일을 건드리지 않고 모델에 알린다 */
+function encodeFor(text, encoding, rel) {
+  try {
+    return encodeText(text, encoding);
+  } catch (e) {
+    if (e instanceof EncodingError) throw new ToolError(`${rel} 파일은 CP949라 쓰지 않았습니다. ${e.message}. 그 글자를 빼거나 다른 글자로 바꿔 다시 부르세요. UTF-8로 바꿔 저장해도 되는지는 사용자에게 먼저 물어보세요.`);
+    throw e;
+  }
+}
+/** UTF-8 이 아닐 때만 인코딩을 결과에 적는다 */
+const encNote = (encoding) => (encoding === 'utf-8' ? '' : `, ${ENCODING_NAMES[encoding]}`);
 
 /** 명령 실행. 윈도에서는 PowerShell, 그 밖에서는 sh 를 쓴다 */
 function shell(command) {
@@ -250,6 +264,23 @@ function slice(all, offset, maxChars, head) {
   };
 }
 
+/** 글에서 낱말이 모두 든 줄을 찾아 줄이 시작하는 글자 위치와 함께 돌려준다 */
+function findIn(all, query) {
+  const words = query.toLowerCase().normalize('NFC').split(/\s+/).filter(Boolean);
+  const hits = [];
+  let at = 0;
+  for (const line of all.split('\n')) {
+    const low = line.toLowerCase().normalize('NFC');
+    if (words.length && words.every((w) => low.includes(w))) {
+      const i = Math.max(0, low.indexOf(words[0]) - 80);
+      hits.push({ at: at + i, text: line.slice(i, i + 240).trim() });
+      if (hits.length >= MAX_HITS) break;
+    }
+    at += line.length + 1;
+  }
+  return hits;
+}
+
 /** 하위 파일을 훑는다. 링크는 따라가지 않는다 */
 async function* walk(dir, signal) {
   let entries;
@@ -411,20 +442,51 @@ const TOOLS = {
     },
   },
 
+  read_attachment: {
+    attachment: true,
+    def: def('read_attachment', '사용자가 대화에 붙인 문서의 글을 읽는다. 질문에 실린 글이 길어서 잘렸을 때, 안내된 offset 부터 이어서 읽는다. query 를 넣으면 그 단어가 나오는 곳과 offset 을 찾아 준다.', {
+      name: str('붙인 문서의 이름. 안내에 적힌 그대로'),
+      offset: { type: 'integer', description: '읽기 시작할 글자 위치. 생략하면 처음부터' },
+      query: str('찾을 단어. 넣으면 글을 읽는 대신 나오는 곳을 찾는다'),
+    }, ['name']),
+    async run({ name, offset = 0, query }, { attachments = [], maxChars = 12_000 }) {
+      const a = findAttachment(attachments, name);
+      if (!a) throw new ToolError(`"${name}" 문서는 붙어 있지 않습니다. 붙인 문서: ${attachments.map((x) => attachmentRef(x, attachments)).join(', ') || '없음'}`);
+      let all;
+      try {
+        all = attachmentText(a);
+      } catch {
+        throw new ToolError('붙인 문서의 사본을 찾을 수 없습니다. 지워졌을 수 있습니다.');
+      }
+      if (!query) return slice(all, offset, maxChars, `붙인 문서: ${a.name}`);
+      const hits = findIn(all, query);
+      return {
+        text: hits.length ? `붙인 문서 ${a.name}에서 "${query}"이(가) 나오는 곳${hits.length === MAX_HITS ? `(앞의 ${MAX_HITS}곳)` : ''}\n${hits.map((h) => `offset=${h.at}: ${h.text}`).join('\n')}` : '일치하는 내용이 없습니다. 다른 단어로 찾아보세요.',
+        summary: hits.length ? `${hits.length}곳` : '없음',
+      };
+    },
+  },
+
   write_file: {
-    def: def('write_file', '파일을 새로 만들거나 내용 전체를 바꿔 쓴다. 없는 폴더는 만든다. 있는 파일의 일부만 고칠 때는 edit_file 을 쓴다. 사용자의 승인을 받은 뒤 실행된다.', {
+    def: def('write_file', '파일을 새로 만들거나 내용 전체를 바꿔 쓴다. 없는 폴더는 만든다. 있는 파일은 원래 인코딩(UTF-8, CP949 등)을 지킨다. 있는 파일의 일부만 고칠 때는 edit_file 을 쓴다. 사용자의 승인을 받은 뒤 실행된다.', {
       path: str('파일의 상대 경로'),
       content: str('파일에 쓸 내용 전체'),
+      encoding: { type: 'string', enum: ['utf-8', 'cp949'], description: '사용자가 인코딩을 정해 달라고 할 때만 넣는다. 생략하면 있던 파일은 원래 인코딩, 새 파일은 utf-8' },
     }, ['path', 'content']),
-    async run({ path: p, content }, { root }) {
+    async run({ path: p, content, encoding }, { root }) {
       const { real, rel, exists } = await resolveTarget(root, p);
       if (BINARY.test(rel)) throw new ToolError('문서나 그림 같은 이진 형식 파일은 글로 쓸 수 없습니다. .txt, .md, .csv 같은 텍스트 형식을 쓰세요.');
       if (exists && (await fs.stat(real)).isDirectory()) throw new ToolError('같은 이름의 폴더가 있습니다.');
       if (Buffer.byteLength(content) > MAX_EDIT) throw new ToolError('내용이 5MB를 넘어 쓰지 않았습니다.');
+      const old = exists && !encoding ? await fs.readFile(real) : null;
+      const known = old?.length ? decodeExact(old) : null;
+      const enc = encoding || known?.encoding || 'utf-8';
+      const buf = encodeFor(content.replace(/^\ufeff/, enc === 'utf-8' ? '$&' : ''), enc, rel);
       await fs.mkdir(path.dirname(real), { recursive: true });
-      await fs.writeFile(real, content, 'utf8');
+      await fs.writeFile(real, buf);
       const lines = lineCount(content);
-      return { text: `${rel} 파일을 ${exists ? '덮어썼습니다' : '만들었습니다'} (${lines}줄, ${size(Buffer.byteLength(content))}).`, summary: `${exists ? '덮어씀' : '새 파일'} · ${lines}줄` };
+      const lost = old?.length && !known ? ' 원래 파일의 인코딩을 알 수 없어 UTF-8로 썼습니다.' : '';
+      return { text: `${rel} 파일을 ${exists ? '덮어썼습니다' : '만들었습니다'} (${lines}줄, ${size(buf.length)}${encNote(enc)}).${lost}`, summary: `${exists ? '덮어씀' : '새 파일'} · ${lines}줄` };
     },
   },
 
@@ -443,15 +505,9 @@ const TOOLS = {
       if (st.isDirectory()) throw new ToolError('폴더는 고칠 수 없습니다.');
       if (st.size > MAX_EDIT) throw new ToolError('5MB를 넘는 파일은 고치지 않습니다.');
       if (oldText === newText) throw new ToolError('old_text 와 new_text 가 같습니다.');
-      const buf = await fs.readFile(real);
-      let text;
-      try {
-        if (buf.includes(0)) throw new Error();
-        text = new TextDecoder('utf-8', { fatal: true }).decode(buf);
-      } catch {
-        throw new ToolError('UTF-8 텍스트 파일이 아니라 고치지 않습니다. 파일이 깨질 수 있습니다.');
-      }
-      if (buf[0] === 0xef && buf[1] === 0xbb && buf[2] === 0xbf) text = `\ufeff${text}`;
+      const file = decodeExact(await fs.readFile(real));
+      if (!file) throw new ToolError('인코딩을 알 수 없는 파일이라 고치지 않습니다. 파일이 깨질 수 있습니다.');
+      const { text, encoding } = file;
       let [from, to] = [oldText, newText];
       // 모델은 줄바꿈을 \n 으로 보내므로, 윈도 줄바꿈 파일이면 맞춰 준다
       if (text.includes('\r\n') && !from.includes('\r\n')) [from, to] = [from.replace(/\n/g, '\r\n'), to.replace(/\n/g, '\r\n')];
@@ -459,8 +515,8 @@ const TOOLS = {
       if (!count) throw new ToolError('old_text 를 파일에서 찾지 못했습니다. read_document 로 지금 내용을 다시 읽고, 공백과 줄바꿈까지 그대로 넣으세요.');
       if (count > 1 && !all) throw new ToolError(`old_text 가 ${count}곳에 있습니다. 앞뒤 줄을 더 넣어 한 곳만 가리키게 하거나 replace_all 을 true 로 하세요.`);
       const out = all ? text.split(from).join(to) : text.replace(from, () => to);
-      await fs.writeFile(real, out.startsWith('\ufeff') ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(out.slice(1))]) : out, 'utf8');
-      return { text: `${rel} 파일에서 ${count}곳을 고쳤습니다.`, summary: `${count}곳 고침` };
+      await fs.writeFile(real, encodeFor(out, encoding, rel));
+      return { text: `${rel} 파일에서 ${count}곳을 고쳤습니다${encoding === 'utf-8' ? '' : ` (${ENCODING_NAMES[encoding]})`}.`, summary: `${count}곳 고침` };
     },
   },
 
@@ -567,11 +623,12 @@ const TOOLS = {
   browser_read: {
     web: true,
     browser: true,
-    def: def('browser_read', '브라우저 창에 지금 열린 페이지의 글과 요소 번호를 다시 읽는다. 긴 글은 offset 으로 이어서 읽는다.', {
+    def: def('browser_read', '브라우저 창에 지금 열린 페이지의 글과 요소 번호를 다시 읽는다. 긴 글은 offset 으로 이어서 읽고, 요소가 많으면 ref_from 으로 뒤 번호를 본다.', {
       offset: { type: 'integer', description: '읽기 시작할 글자 위치. 처음에는 생략한다' },
+      ref_from: { type: 'integer', description: '목록에 보일 첫 요소 번호. 처음에는 생략한다' },
     }),
-    async run({ offset = 0 }, { browser, signal }) {
-      const r = await need(browser).read(offset, signal);
+    async run({ offset = 0, ref_from: refFrom = 1 }, { browser, signal }) {
+      const r = await need(browser).read({ offset, refFrom }, signal);
       return { text: r.text, summary: r.title || r.url };
     },
   },
@@ -635,10 +692,10 @@ export const modeOf = (name, modes = {}) => {
 };
 
 /** 지금 모델에 줄 내장 도구. 폴더가 없으면 웹 도구만 남는다 */
-export function builtinDefs({ root, modes = {}, skills = false, agents = false, browser = false } = {}) {
+export function builtinDefs({ root, modes = {}, skills = false, agents = false, browser = false, attachments = false } = {}) {
   const browserOff = !browser || modes.browser === 'off';
   return Object.values(TOOLS)
-    .filter((t) => (t.browser ? !browserOff : t.skill ? skills : t.agent ? agents : root || t.web || t.memory) && modeOf(t.def.function.name, modes) !== 'off')
+    .filter((t) => (t.browser ? !browserOff : t.attachment ? attachments : t.skill ? skills : t.agent ? agents : root || t.web || t.memory) && modeOf(t.def.function.name, modes) !== 'off')
     .map((t) => t.def);
 }
 

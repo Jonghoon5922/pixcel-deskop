@@ -12,6 +12,7 @@ import { CHOICES, choiceOf, modeOf } from '../core/tools.js';
 import { loadInstructions, MemoryError, INSTRUCTION_FILES } from '../core/context.js';
 import { Workspace } from '../core/workspace.js';
 import { inside, MAX_FILES } from '../core/attach.js';
+import { approvalNotice, endNotice } from '../core/notify.js';
 import { exportName, toMarkdown } from '../core/history.js';
 import { shimText, userPath } from '../core/userpath.js';
 import { describe as describeSchedule, nextRun, normalizeSchedule, ScheduleError, taskXml } from '../core/schedule.js';
@@ -189,6 +190,7 @@ function askApproval(chat, info, signal) {
     const done = (answer) => {
       if (!approvals.has(info.id)) return;
       approvals.delete(info.id);
+      notices.get(chat.id)?.close();
       signal?.removeEventListener('abort', stopped);
       send('agent', { chat: chat.id, type: 'approval-end', id: info.id, answer });
       resolve(answer);
@@ -198,7 +200,30 @@ function askApproval(chat, info, signal) {
     signal?.addEventListener('abort', stopped, { once: true });
     approvals.set(info.id, { chat: chat.id, info, done });
     send('agent', { chat: chat.id, type: 'approval', ...info });
+    notifyAway(chat, approvalNotice(chat, info));
   });
+}
+
+// ---------- 알림 ----------
+// 다른 창을 보는 동안 승인을 기다리거나 답변이 끝나면 Windows 알림으로 부른다. 예약 실행은 따로 알린다.
+
+const notices = new Map(); // 대화 ID → 떠 있는 알림. 들고 있지 않으면 누르기 전에 사라질 수 있다
+
+function notifyAway(chat, notice) {
+  if (!notice || store.settings.notify === false || win?.isFocused() || process.env.PIXEL_NO_NOTIFY || !Notification.isSupported()) return;
+  notices.get(chat.id)?.close();
+  const n = new Notification(notice);
+  const forget = () => {
+    if (notices.get(chat.id) === n) notices.delete(chat.id);
+  };
+  n.on('click', () => {
+    forget();
+    showWindow();
+    openChatWhenReady(chat.id);
+  });
+  n.on('close', forget);
+  notices.set(chat.id, n);
+  n.show();
 }
 
 // ---------- 내장 도구 ----------
@@ -314,6 +339,7 @@ async function runChat(chat, profile, isNew, { approve } = {}) {
   chat.lastError = end.status === 'error' ? end.error : undefined;
   store.save(chat);
   emit(end);
+  if (!approve) notifyAway(chat, endNotice(chat, end)); // 승인 방식을 따로 준 예약 실행은 스스로 알린다
   return end;
 }
 
@@ -797,6 +823,14 @@ function registerIpc() {
   handle('mcp-state', () => mcpState());
 
   handle('builtin-state', () => builtinState());
+
+  handle('notify', (on) => {
+    if (typeof on === 'boolean') {
+      store.settings.notify = on;
+      store.saveSettings();
+    }
+    return store.settings.notify !== false;
+  });
 
   handle('context-state', () => contextState());
 

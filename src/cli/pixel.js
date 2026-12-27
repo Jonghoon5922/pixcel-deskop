@@ -52,6 +52,7 @@ const LABEL = {
   find_files: (a) => `파일 찾기: ${a.name || ''}`,
   search_text: (a) => `내용 찾기: ${a.query || ''}${a.path ? ` (${a.path})` : ''}`,
   read_document: (a) => `읽기: ${a.path || ''}`,
+  read_attachment: (a) => (a.query ? `첨부에서 찾기: ${a.query}` : `첨부 읽기: ${a.name || ''}`),
   write_file: (a) => `파일 쓰기: ${a.path || ''}`,
   edit_file: (a) => `파일 고치기: ${a.path || ''}`,
   run_command: (a) => `명령 실행: ${String(a.command || '').split('\n')[0].slice(0, 60)}`,
@@ -109,7 +110,7 @@ const paint = (fmt, s, stream = process.stdout) => (stream === process.stdout ||
 function approvalText(a) {
   const x = a.args || {};
   if (!a.builtin) return `${a.server} 서버의 ${a.tool}\n${JSON.stringify(x, null, 2)}`;
-  if (a.tool === 'write_file') return `파일 만들기(있으면 덮어쓰기): ${x.path}\n${String(x.content || '(빈 파일)').split('\n').slice(0, 30).join('\n')}`;
+  if (a.tool === 'write_file') return `파일 만들기(있으면 덮어쓰기): ${x.path}${x.encoding ? ` (${x.encoding})` : ''}\n${String(x.content || '(빈 파일)').split('\n').slice(0, 30).join('\n')}`;
   if (a.tool === 'run_command') return `작업 폴더에서 이 명령을 실행합니다\n${x.command}`;
   if (a.tool === 'web_fetch') return `이 주소에 접속해 내용을 가져옵니다\n${x.url}`;
   if (a.tool === 'browser_open') return `브라우저 창에서 이 주소를 엽니다\n${x.url}`;
