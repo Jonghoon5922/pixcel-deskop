@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { extract, DocumentError, OFFICE } from './documents.js';
+import { attachmentRef, attachmentText, findAttachment } from './attach.js';
 import { killTree } from './proc.js';
 import { BrowserError } from './browser.js';
 import { decodeExact, encodeText, EncodingError, ENCODING_NAMES } from './encoding.js';
@@ -263,6 +264,23 @@ function slice(all, offset, maxChars, head) {
   };
 }
 
+/** 글에서 낱말이 모두 든 줄을 찾아 줄이 시작하는 글자 위치와 함께 돌려준다 */
+function findIn(all, query) {
+  const words = query.toLowerCase().normalize('NFC').split(/\s+/).filter(Boolean);
+  const hits = [];
+  let at = 0;
+  for (const line of all.split('\n')) {
+    const low = line.toLowerCase().normalize('NFC');
+    if (words.length && words.every((w) => low.includes(w))) {
+      const i = Math.max(0, low.indexOf(words[0]) - 80);
+      hits.push({ at: at + i, text: line.slice(i, i + 240).trim() });
+      if (hits.length >= MAX_HITS) break;
+    }
+    at += line.length + 1;
+  }
+  return hits;
+}
+
 /** 하위 파일을 훑는다. 링크는 따라가지 않는다 */
 async function* walk(dir, signal) {
   let entries;
@@ -421,6 +439,31 @@ const TOOLS = {
       const all = segments.map((s) => (s.loc ? `[${s.loc}]\n${s.text}` : s.text)).join('\n\n');
       if (offset > 0 && offset >= all.length) throw new ToolError(`문서의 끝을 넘었습니다. 전체 길이는 ${all.length}자입니다.`);
       return slice(all, offset, maxChars, `파일: ${rel}`);
+    },
+  },
+
+  read_attachment: {
+    attachment: true,
+    def: def('read_attachment', '사용자가 대화에 붙인 문서의 글을 읽는다. 질문에 실린 글이 길어서 잘렸을 때, 안내된 offset 부터 이어서 읽는다. query 를 넣으면 그 단어가 나오는 곳과 offset 을 찾아 준다.', {
+      name: str('붙인 문서의 이름. 안내에 적힌 그대로'),
+      offset: { type: 'integer', description: '읽기 시작할 글자 위치. 생략하면 처음부터' },
+      query: str('찾을 단어. 넣으면 글을 읽는 대신 나오는 곳을 찾는다'),
+    }, ['name']),
+    async run({ name, offset = 0, query }, { attachments = [], maxChars = 12_000 }) {
+      const a = findAttachment(attachments, name);
+      if (!a) throw new ToolError(`"${name}" 문서는 붙어 있지 않습니다. 붙인 문서: ${attachments.map((x) => attachmentRef(x, attachments)).join(', ') || '없음'}`);
+      let all;
+      try {
+        all = attachmentText(a);
+      } catch {
+        throw new ToolError('붙인 문서의 사본을 찾을 수 없습니다. 지워졌을 수 있습니다.');
+      }
+      if (!query) return slice(all, offset, maxChars, `붙인 문서: ${a.name}`);
+      const hits = findIn(all, query);
+      return {
+        text: hits.length ? `붙인 문서 ${a.name}에서 "${query}"이(가) 나오는 곳${hits.length === MAX_HITS ? `(앞의 ${MAX_HITS}곳)` : ''}\n${hits.map((h) => `offset=${h.at}: ${h.text}`).join('\n')}` : '일치하는 내용이 없습니다. 다른 단어로 찾아보세요.',
+        summary: hits.length ? `${hits.length}곳` : '없음',
+      };
     },
   },
 
@@ -648,10 +691,10 @@ export const modeOf = (name, modes = {}) => {
 };
 
 /** 지금 모델에 줄 내장 도구. 폴더가 없으면 웹 도구만 남는다 */
-export function builtinDefs({ root, modes = {}, skills = false, agents = false, browser = false } = {}) {
+export function builtinDefs({ root, modes = {}, skills = false, agents = false, browser = false, attachments = false } = {}) {
   const browserOff = !browser || modes.browser === 'off';
   return Object.values(TOOLS)
-    .filter((t) => (t.browser ? !browserOff : t.skill ? skills : t.agent ? agents : root || t.web || t.memory) && modeOf(t.def.function.name, modes) !== 'off')
+    .filter((t) => (t.browser ? !browserOff : t.attachment ? attachments : t.skill ? skills : t.agent ? agents : root || t.web || t.memory) && modeOf(t.def.function.name, modes) !== 'off')
     .map((t) => t.def);
 }
 

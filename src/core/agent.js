@@ -3,14 +3,14 @@ import { randomUUID } from 'node:crypto';
 import { builtinDefs, parseCall, runTool, ToolError, modeOf, toHook, fromHook } from './tools.js';
 import { DocumentError } from './documents.js';
 import { skillList, skillBody, skillFile } from './skills.js';
-import { attachmentCost, IMAGE_COST, withAttachments } from './attach.js';
+import { attachmentCost, attachmentRef, IMAGE_COST, withAttachments } from './attach.js';
 
 const MAX_BAD = 3;
 const SUB_PARALLEL = 4; // 하위 에이전트를 동시에 돌리는 최대 수
 const SUB_TOOL_CALLS = 15;
 const NO_HOOK = { block: null, decision: null, context: [], updatedInput: null, stop: null, runs: [] };
 
-export function systemPrompt({ root, tools, names = null, external = false, instructions = '', memory = '', skills = '', agents = '', role = '', now = new Date() }) {
+export function systemPrompt({ root, tools, names = null, external = false, instructions = '', memory = '', skills = '', agents = '', attached = [], role = '', now = new Date() }) {
   const has = (n) => !names || names.includes(n);
   const lines = [
     '당신은 사용자의 PC에서 동작하는 업무 도우미 "픽셀"입니다. 사용자가 쓰는 언어로 정확하고 간결하게 답합니다.',
@@ -31,6 +31,9 @@ export function systemPrompt({ root, tools, names = null, external = false, inst
     lines.push('지금 연결된 모델은 도구를 쓸 수 없어 파일을 열 수 없습니다. 파일 내용이 필요하면 붙여 넣어 달라고 요청합니다.');
   } else {
     lines.push('열린 폴더가 없어 파일을 볼 수 없습니다. 파일이 필요한 요청이면 화면 위쪽의 폴더 버튼으로 폴더를 열어 달라고 안내합니다.');
+  }
+  if (tools && attached.length) {
+    lines.push(`사용자가 이 대화에 붙인 문서: ${attached.join(', ')}. 질문에 앞부분만 실렸거나 더는 보이지 않으면 read_attachment 로 필요한 곳을 읽고 답합니다.`);
   }
   if (tools && has('web_fetch')) lines.push('웹 페이지의 내용이 필요하면 web_fetch 로 가져옵니다. 사용자가 준 주소나 확인된 주소만 씁니다.');
   if (tools && has('browser_open')) {
@@ -88,7 +91,8 @@ export const messageCost = (m) =>
 /** 저장용 필드(_로 시작)를 빼고, 문맥 길이에 맞게 오래된 것부터 줄인다 */
 const ANTHROPIC_BLOCKS = Symbol.for('pixel.anthropicBlocks');
 
-export function buildMessages(system, history, budget) {
+/** refOf: 잘린 첨부를 이어서 읽을 수 있을 때, 첨부를 가리키는 이름을 돌려주는 함수 */
+export function buildMessages(system, history, budget, { refOf = null } = {}) {
   // 이미지는 최근 두 질문의 것만 다시 보낸다. 오래된 이미지로 문맥을 채우지 않기 위해서다
   const withPics = history.filter((m) => m.role === 'user' && m._attachments?.some((a) => a.kind === 'image'));
   const picsOk = new Set(withPics.slice(-2));
@@ -101,7 +105,7 @@ export function buildMessages(system, history, budget) {
       // UserPromptSubmit 훅이 붙인 참고 내용은 그 질문과 함께 보낸다
       if (m._skillText) out.content = `${out.content}\n\n<skill name="${m._skill}">\n사용자가 이 스킬을 골랐습니다. 아래 안내를 따릅니다.\n\n${m._skillText}\n</skill>`;
       if (m._context) out.content = `${out.content}\n\n<hook-context>\n${m._context}\n</hook-context>`;
-      if (m._attachments?.length) out.content = withAttachments(out.content, m._attachments, { images: picsOk.has(m), maxChars: Math.max(2000, Math.floor(budget * 0.5)) });
+      if (m._attachments?.length) out.content = withAttachments(out.content, m._attachments, { images: picsOk.has(m), maxChars: Math.max(2000, Math.floor(budget * 0.5)), refOf });
       return out;
     });
   let total = estimate(system) + msgs.reduce((n, m) => n + messageCost(m), 0);
@@ -148,12 +152,14 @@ function validJson(s) {
  * hook(event, payload, target) → runHooks 의 결과. PreToolUse, PostToolUse(Failure), Stop 을 여기서 부른다.
  * 돌려주는 값: { status: 'done' | 'stopped' | 'limit' | 'bad-tools' | 'hook-stop', usage, reason? }
  */
-export async function runAgent({ client, caps = {}, history, root, contextTokens = 32_768, maxToolCalls = 20, signal, on = () => {}, external = null, approve = async () => 'deny', hook = null, modes = {}, fetch = undefined, instructions = '', memoryText = '', memory = null, skills = [], agents = null, allow = null, role = '', stopEvent = 'Stop', saveSub = null, models = null, browser = null, from = 0, summary = '' }) {
+export async function runAgent({ client, caps = {}, history, root, contextTokens = 32_768, maxToolCalls = 20, signal, on = () => {}, external = null, approve = async () => 'deny', hook = null, modes = {}, fetch = undefined, instructions = '', memoryText = '', memory = null, skills = [], agents = null, allow = null, role = '', stopEvent = 'Stop', saveSub = null, models = null, browser = null, from = 0, summary = '', attachments = null }) {
   const toolsOk = caps.tools !== false;
   const extra = toolsOk && external?.defs.length ? external : null;
   const callable = skills.filter((s) => s.enabled && s.model);
+  // 요약으로 접힌 앞부분의 첨부도 읽을 수 있게 대화 전체에서 모은다. 하위 에이전트는 맡긴 대화의 것을 받는다
+  const files = attachments || history.flatMap((m) => (m._blocked ? [] : m._attachments || [])).filter((a) => a.kind === 'file');
   // agents 가 null 이면 하위 에이전트를 쓸 수 없다(하위 에이전트 안에서 다시 맡기지 않는다)
-  let mine = toolsOk ? builtinDefs({ root, modes: memory ? modes : { ...modes, memory: 'off' }, skills: callable.length > 0, agents: Boolean(agents), browser: Boolean(browser?.available) }) : [];
+  let mine = toolsOk ? builtinDefs({ root, modes: memory ? modes : { ...modes, memory: 'off' }, skills: callable.length > 0, agents: Boolean(agents), browser: Boolean(browser?.available), attachments: files.length > 0 }) : [];
   let extDefs = extra?.defs || [];
   if (allow) {
     // 에이전트 종류가 쓸 도구를 정해 두었으면 그것만 준다. 픽셀 이름과 Claude Code 이름을 모두 받는다
@@ -174,7 +180,8 @@ export async function runAgent({ client, caps = {}, history, root, contextTokens
   const defs = [...mine, ...extDefs];
   const extNames = new Set(extDefs.map((d) => d.function.name));
   const canTool = defs.length > 0;
-  const system = systemPrompt({ root, tools: toolsOk, names: mineNames, external: Boolean(extra), instructions, memory: memoryText, skills: skillList(callable, Math.max(800, Math.floor(contextTokens * 0.05))), agents: (agents || []).map((a) => `- ${a.name}: ${a.description}`).join('\n'), role }) + summaryBlock(summary);
+  const refOf = mineNames.includes('read_attachment') ? (a) => attachmentRef(a, files) : null;
+  const system = systemPrompt({ root, tools: toolsOk, names: mineNames, external: Boolean(extra), instructions, memory: memoryText, skills: skillList(callable, Math.max(800, Math.floor(contextTokens * 0.05))), agents: (agents || []).map((a) => `- ${a.name}: ${a.description}`).join('\n'), attached: refOf ? [...new Set(files.map(refOf))].slice(-20) : [], role }) + summaryBlock(summary);
   // 답변이 들어갈 자리와 도구 정의의 몫을 남긴다
   const budget = Math.floor(contextTokens * 0.7) - (canTool ? estimate(JSON.stringify(defs)) + 200 : 0);
   const maxChars = Math.max(1500, Math.min(12_000, Math.floor(contextTokens * 0.25)));
@@ -226,7 +233,7 @@ export async function runAgent({ client, caps = {}, history, root, contextTokens
     try {
       r = await runAgent({
         client: llm.client, caps: llm.caps, history: sub, root, contextTokens: llm.contextTokens, maxToolCalls: SUB_TOOL_CALLS, signal, fetch, skills, instructions, memoryText,
-        external, modes, allow: type?.tools || null, agents: null, memory: null,
+        external, modes, allow: type?.tools || null, agents: null, memory: null, attachments: files,
         role: `당신은 다른 에이전트가 맡긴 일을 하는 하위 에이전트("${args.description}")입니다. 사용자와 직접 대화하지 않습니다. 맡은 일만 하고, 마지막 답에 찾은 내용과 근거(파일 이름, 위치)를 빠짐없이 정리합니다. 찾지 못한 것은 찾지 못했다고 적습니다.${type ? `\n\n[에이전트 역할: ${type.name}]\n${type.prompt}` : ''}`,
         stopEvent: 'SubagentStop',
         on: (e) => {
@@ -332,7 +339,7 @@ export async function runAgent({ client, caps = {}, history, root, contextTokens
         more._steps = res.steps;
         more._agent = res.agentId;
       } else {
-        const res = await runTool(call.name, args, { root, maxChars, signal, fetch, memory, skills: skillApi, browser });
+        const res = await runTool(call.name, args, { root, maxChars, signal, fetch, memory, skills: skillApi, browser, attachments: files });
         [content, ok, summary] = [clip(res.text), !res.failed, res.summary];
       }
     } catch (e) {
@@ -356,7 +363,7 @@ export async function runAgent({ client, caps = {}, history, root, contextTokens
     let r;
     try {
       r = await client.chat({
-        messages: buildMessages(system, from ? history.slice(from) : history, budget),
+        messages: buildMessages(system, from ? history.slice(from) : history, budget, { refOf }),
         tools: offer ? defs : undefined,
         stream: caps.stream !== false && !(offer && caps.streamTools === false),
         includeUsage: caps.usage !== false,

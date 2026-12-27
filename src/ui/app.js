@@ -234,6 +234,7 @@ const LABEL = {
   find_files: (a) => `파일 찾기: ${a.name || ''}`,
   search_text: (a) => `내용 찾기: ${a.query || ''}${a.path ? ` (${a.path})` : ''}`,
   read_document: (a) => `읽기: ${a.path || ''}`,
+  read_attachment: (a) => (a.query ? `첨부에서 찾기: ${a.query}` : `첨부 읽기: ${a.name || ''}`),
   write_file: (a) => `파일 쓰기: ${a.path || ''}`,
   edit_file: (a) => `파일 고치기: ${a.path || ''}`,
   run_command: (a) => `명령 실행: ${String(a.command || '').split('\n')[0].slice(0, 60)}`,
