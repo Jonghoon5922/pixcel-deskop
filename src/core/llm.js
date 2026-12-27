@@ -171,6 +171,7 @@ export class LlmClient {
     this.fetch = fetch;
     this.idleMs = idleMs;
     this.retryWaits = retryWaits;
+    this.limitName = 'max_tokens'; // 답변 길이 한도의 이름. 서버가 받지 않으면 max_completion_tokens 로 바꾼다
   }
 
   /** 잠깐 난 오류면 조금 기다렸다가 다시 보낸다. 답변이 오기 시작한 뒤의 오류는 다시 보내지 않는다 */
@@ -239,13 +240,24 @@ export class LlmClient {
   }
 
   /** 돌려주는 값: { text, reasoning, toolCalls: [{ id, name, arguments }], usage, finish } */
-  chat({ messages, tools, stream = true, includeUsage = true, maxTokens, signal, onDelta = () => {} }) {
+  async chat(opts) {
+    try {
+      return await this.#chat(opts);
+    } catch (e) {
+      // OpenAI 의 추론 모델은 max_tokens 를 거절하고, 예전 호환 서버는 max_completion_tokens 를 모른다. 거절할 때만 바꾼다
+      if (!opts.maxTokens || this.limitName !== 'max_tokens' || e.status !== 400 || !/max_completion_tokens/.test(e.detail || '')) throw e;
+      this.limitName = 'max_completion_tokens';
+      return this.#chat(opts);
+    }
+  }
+
+  #chat({ messages, tools, stream = true, includeUsage = true, maxTokens, signal, onDelta = () => {} }) {
     const body = { model: this.model, messages, stream };
     if (tools?.length) {
       body.tools = tools;
       body.tool_choice = 'auto';
     }
-    if (maxTokens) body.max_tokens = maxTokens;
+    if (maxTokens) body[this.limitName] = maxTokens;
     if (stream && includeUsage) body.stream_options = { include_usage: true };
     const init = { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
     return this.#request('/chat/completions', init, signal, async (res, touch) => {

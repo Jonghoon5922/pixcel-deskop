@@ -1,9 +1,9 @@
-// LLM 클라이언트가 잠깐 난 오류를 다루는 방식을 시험한다.
+// LLM 클라이언트가 잠깐 난 오류와 답변 길이 한도의 이름을 다루는 방식을 시험한다.
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { fakeLlm } from './fake-llm.js';
-import { LlmClient, retryWait } from '../src/core/llm.js';
+import { LlmClient, probe, retryWait } from '../src/core/llm.js';
 
 const ask = [{ role: 'user', content: '안녕' }];
 
@@ -68,4 +68,20 @@ test('다시 보내기를 기다리는 중에도 바로 멈춘다', async () => 
   await assert.rejects(new LlmClient({ baseUrl: s.url, model: 'x', retryWaits: [10_000] }).chat({ messages: ask, signal: ctl.signal }), { name: 'AbortError' });
   assert.ok(Date.now() - t < 5000);
   await s.close();
+});
+
+test('max_tokens 를 거절하는 모델에는 max_completion_tokens 로 보내 연결 시험을 통과한다', async () => {
+  const reply = (b) => {
+    if ('max_tokens' in b) return { status: 400, error: "Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead." };
+    return b.tools ? { calls: [['get_office_code', { office: '서울' }]] } : { text: '확인' };
+  };
+  await withLlm(reply, async (c, reqs) => {
+    assert.deepEqual(await probe(c), { stream: true, usage: true, tools: true, streamTools: true, toolNote: '' });
+    assert.equal(reqs.filter((r) => 'max_tokens' in r.body).length, 1, '한 번 거절당하면 다음부터 바로 바꿔 보낸다');
+    assert.equal(reqs.at(-1).body.max_completion_tokens, 2048);
+  });
+  await withLlm(() => ({ text: '확인' }), async (c, reqs) => {
+    await c.chat({ messages: ask, maxTokens: 10 });
+    assert.equal(reqs[0].body.max_tokens, 10, '받아 주는 서버에는 그대로 보낸다');
+  });
 });
