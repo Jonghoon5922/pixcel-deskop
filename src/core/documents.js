@@ -2,6 +2,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { inflateSync, unzipSync } from 'fflate';
+import { decodeCp949 } from './encoding.js';
 
 const MAX_FILE = 50 * 1024 * 1024;
 const MAX_UNZIPPED = 150 * 1024 * 1024;
@@ -16,7 +17,7 @@ export function decodeText(buf) {
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(buf);
   } catch {
-    return new TextDecoder('euc-kr').decode(buf); // 한국어 윈도의 옛 텍스트 파일(CP949)
+    return decodeCp949(buf); // 한국어 윈도의 옛 텍스트 파일(CP949)
   }
 }
 

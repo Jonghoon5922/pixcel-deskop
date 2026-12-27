@@ -283,7 +283,7 @@ function endTool(m) {
 function approvalBody(a) {
   const x = a.args || {};
   if (!a.builtin) return [`${a.server} 서버의 ${a.tool}`, el('pre', '', JSON.stringify(x, null, 2))];
-  if (a.tool === 'write_file') return [`파일 만들기(있으면 덮어쓰기): ${x.path}`, el('pre', '', x.content || '(빈 파일)')];
+  if (a.tool === 'write_file') return [`파일 만들기(있으면 덮어쓰기): ${x.path}${x.encoding ? ` (${x.encoding})` : ''}`, el('pre', '', x.content || '(빈 파일)')];
   if (a.tool === 'run_command') return ['열린 폴더에서 이 명령을 실행합니다', el('pre', 'cmd', x.command)];
   if (a.tool === 'web_fetch') return ['이 주소에 접속해 내용을 가져옵니다', el('pre', '', x.url)];
   if (a.tool === 'browser_open') return ['브라우저 창에서 이 주소를 엽니다', el('pre', '', x.url)];

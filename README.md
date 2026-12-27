@@ -107,7 +107,8 @@ vllm serve <모델> --enable-auto-tool-choice --tool-call-parser <파서>
 
 - **도구와 훅** 창에서 작업 도구마다 **매번 확인**, **자동 허용**, **사용 안 함**을 고른다. 명령 실행은 승인 창에서 "항상 허용"을 주지 않는다.
 - 파일 도구는 연 폴더 밖이나 인증 정보로 보이는 파일(`.env`, `.pem` 등)을 다루지 않는다. 명령 실행은 폴더 제한을 받지 않으므로 승인할 때 명령을 꼭 읽는다.
-- `edit_file`은 UTF-8 텍스트만 고치고, BOM과 윈도 줄바꿈을 그대로 둔다. docx, xlsx, pdf 같은 이진 파일은 쓰거나 고치지 않는다.
+- `write_file`과 `edit_file`은 있던 파일의 인코딩(UTF-8, CP949, UTF-16)과 BOM을 지킨다(`src/core/encoding.js`). 다시 썼을 때 원래 바이트가 되는 인코딩만 믿고, 알 수 없는 파일은 고치지 않는다. CP949 파일에 이모지처럼 담을 수 없는 글자를 쓰려 하면 파일을 그대로 두고 모델에 알린다. 새 파일은 UTF-8로 만들고, 사용자가 정해 달라고 하면 모델이 `write_file`의 `encoding`(`utf-8`, `cp949`)을 넣는다.
+- `edit_file`은 윈도 줄바꿈을 그대로 둔다. docx, xlsx, pdf 같은 이진 파일은 쓰거나 고치지 않는다.
 
 ## 인터넷 작업
 
@@ -352,7 +353,7 @@ pixel --input-format stream-json --output-format stream-json
 
 | 위치 | 역할 |
 |---|---|
-| `src/core/` | LLM 연결(`llm.js` OpenAI 호환, `anthropic.js` Claude API), 실행기, 내장 도구, 문서 추출, 저장(`store.js`), 데스크탑과 CLI가 함께 쓰는 실행 환경(`workspace.js`), 비밀 값 암호화(`secret.js`). Electron을 쓰지 않는다 |
+| `src/core/` | LLM 연결(`llm.js` OpenAI 호환, `anthropic.js` Claude API), 실행기, 내장 도구, 문서 추출, 저장(`store.js`), 데스크탑과 CLI가 함께 쓰는 실행 환경(`workspace.js`), 비밀 값 암호화(`secret.js`), 텍스트 인코딩(`encoding.js`). Electron을 쓰지 않는다 |
 | `src/main/` | 창, 화면과의 통신, 승인 창, 예전 키 옮기기, 업데이트, 예약 실행 |
 | `src/cli/` | 터미널 프로그램 `pixel` |
 | `src/ui/` | 채팅 화면. `crew-art.js`와 글꼴은 PixelCrew에서 복사했다 |

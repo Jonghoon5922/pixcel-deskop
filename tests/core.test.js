@@ -514,8 +514,6 @@ test('write_file 과 edit_file 은 폴더 안의 텍스트 파일만 만들고 �
   assert.equal((await run('edit_file', { path: 'crlf.txt', old_text: 'a = 1\nb = 2', new_text: 'a = 9\nb = 2' })).summary, '1곳 고침');
   assert.equal((await run('edit_file', { path: 'crlf.txt', old_text: 'b = 2', new_text: '', replace_all: 'true' })).summary, '2곳 고침');
   assert.equal(await fs.readFile(path.join(root, 'crlf.txt'), 'utf8'), '\ufeffa = 9\r\n\r\n\r\n', 'BOM 과 윈도 줄바꿈을 지킨다');
-  await fs.writeFile(path.join(root, 'cp949.txt'), Buffer.from([0xc7, 0xd1, 0xb1, 0xdb]));
-  await assert.rejects(run('edit_file', { path: 'cp949.txt', old_text: 'a', new_text: 'b' }), /UTF-8/);
 });
 
 test('run_command 는 폴더에서 명령을 실행하고, 시간 제한과 멈춤에서 끊는다', async () => {
