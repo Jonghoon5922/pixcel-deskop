@@ -75,7 +75,7 @@ class Cdp {
         this.waits.delete(m.id);
         if (m.error) w.reject(new BrowserError(m.error.message));
         else w.resolve(m.result);
-      } else if (m.method) for (const fn of this.handlers.get(m.method) || []) fn(m.params);
+      } else if (m.method) for (const fn of this.handlers.get(m.method) || []) fn(m.params, m.sessionId);
     };
     ws.onclose = () => {
       this.closed = true;
@@ -92,7 +92,8 @@ class Cdp {
     });
   }
 
-  send(method, params = {}, ms = 30_000) {
+  /** sessionId 를 주면 다른 프로세스에서 도는 iframe 에 보낸다 */
+  send(method, params = {}, ms = 30_000, sessionId = undefined) {
     if (this.closed) return Promise.reject(new BrowserError('브라우저 창이 닫혔습니다.'));
     const id = ++this.n;
     return new Promise((resolve, reject) => {
@@ -101,7 +102,7 @@ class Cdp {
         reject(new BrowserError(`브라우저가 응답하지 않습니다(${method}).`));
       }, ms);
       this.waits.set(id, { resolve: (v) => (clearTimeout(t), resolve(v)), reject: (e) => (clearTimeout(t), reject(e)) });
-      this.ws.send(JSON.stringify({ id, method, params }));
+      this.ws.send(JSON.stringify({ id, method, params, sessionId }));
     });
   }
 
@@ -119,8 +120,9 @@ class Cdp {
   }
 }
 
-// 페이지 안에서 실행한다: 보이는 글과, 누르거나 입력할 수 있는 요소에 번호를 붙여 돌려준다
-function snapshotInPage({ offset, textMax, itemMax }) {
+// 페이지(또는 iframe) 안에서 실행한다: 보이는 글과, 누르거나 입력할 수 있는 요소에 번호를 붙여 돌려준다.
+// 번호는 start 다음부터 모든 요소에 붙이고, 목록에는 from 번부터 itemMax 개까지만 담는다
+function snapshotInPage({ start, from, itemMax }) {
   const visible = (el) => {
     const r = el.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) return false;
@@ -131,15 +133,12 @@ function snapshotInPage({ offset, textMax, itemMax }) {
   const SEL = 'a[href], button, input:not([type=hidden]), textarea, select, summary, [role=button], [role=link], [role=tab], [role=menuitem], [role=checkbox], [role=radio], [role=option], [role=switch], [role=combobox], [role=searchbox], [role=textbox], [contenteditable=""], [contenteditable=true]';
   for (const el of document.querySelectorAll('[data-pixel-ref]')) el.removeAttribute('data-pixel-ref');
   const items = [];
-  let more = 0;
+  let ref = start;
   for (const el of document.querySelectorAll(SEL)) {
     if (el.disabled || el.closest('[aria-hidden=true]') || !visible(el)) continue;
-    if (items.length >= itemMax) {
-      more++;
-      continue;
-    }
-    const ref = items.length + 1;
+    ref++;
     el.setAttribute('data-pixel-ref', String(ref));
+    if (ref < from || ref >= from + itemMax) continue;
     const tag = el.tagName.toLowerCase();
     const type = (el.getAttribute('type') || '').toLowerCase();
     const role = el.getAttribute('role') || '';
@@ -171,7 +170,7 @@ function snapshotInPage({ offset, textMax, itemMax }) {
   }
   const raw = document.body ? document.body.innerText : '';
   const text = raw.replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n\n').trim();
-  return { url: location.href, title: document.title, text: text.slice(offset, offset + textMax), total: text.length, items, more };
+  return { url: location.href, title: document.title, text, items, last: ref };
 }
 
 function format(s, offset) {
@@ -180,11 +179,23 @@ function format(s, offset) {
   const end = offset + s.text.length;
   if (end < s.total) lines.push(`[글이 ${s.total.toLocaleString('ko')}자 중 ${end.toLocaleString('ko')}자까지 보였습니다. 더 읽으려면 browser_read 를 offset=${end} 로 부릅니다]`);
   lines.push('', '[누르거나 입력할 수 있는 것: 번호를 browser_click·browser_type 의 ref 로 쓴다]');
-  if (!s.items.length) lines.push('(없음)');
-  for (const it of s.items) lines.push(`[${it.ref}] ${it.kind}${it.name ? ` "${it.name}"` : ''}${it.value ? ` = ${it.value}` : ''}${it.href && !it.href.startsWith('javascript:') ? ` → ${it.href}` : ''}`);
-  if (s.more) lines.push(`(화면에 ${s.more}개가 더 있습니다. 필요하면 browser_read 로 다시 봅니다)`);
+  if (!s.items.length) lines.push(s.count ? `(요소는 ${s.count}번까지 있습니다)` : '(없음)');
+  for (const it of s.items) lines.push(`[${it.ref}] ${it.kind}${it.name ? ` "${it.name}"` : ''}${it.value ? ` = ${it.value}` : ''}${it.href && !it.href.startsWith('javascript:') ? ` → ${it.href}` : ''}${it.frame ? ` (안쪽 화면 ${it.frame})` : ''}`);
+  const last = s.items.at(-1)?.ref || 0;
+  if (s.items.length && (s.items[0].ref > 1 || last < s.count)) lines.push(`(요소 ${s.count}개 중 ${s.items[0].ref}~${last}번입니다.${last < s.count ? ` 더 보려면 browser_read 를 ref_from=${last + 1} 로 부릅니다` : ''})`);
+  if (s.skipped) lines.push(`(안쪽 화면(iframe) ${s.skipped}개는 읽지 못했습니다)`);
   return lines.join('\n');
 }
+
+// iframe 요소에서 실행한다: 안쪽 화면이 보이는지
+function frameVisible() {
+  const r = this.getBoundingClientRect();
+  const s = getComputedStyle(this);
+  return r.width > 2 && r.height > 2 && s.visibility !== 'hidden' && s.display !== 'none' && Number(s.opacity) > 0;
+}
+
+const OPEN_HERE = 'window.open = (u) => { if (u) location.href = u; return window; };';
+const FRAME_MAX = 30; // 읽을 안쪽 화면의 최대 수(광고가 많은 페이지에서 오래 걸리지 않게)
 
 const KEYS = {
   Enter: { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' },
@@ -207,6 +218,7 @@ export class Browser {
     this.cdp = null;
     this.target = null;
     this.notes = [];
+    this.frames = []; // 최근 결과의 화면들: { sessionId, contextId, first, last }. 번호로 요소가 어느 화면에 있는지 찾는다
     this.busy = Promise.resolve();
   }
 
@@ -270,17 +282,88 @@ export class Browser {
       cdp.send('Page.handleJavaScriptDialog', { accept: d.type === 'alert' || d.type === 'beforeunload' }).catch(() => {});
     });
     // 새 탭으로 열리는 링크는 지금 탭에서 열게 한다(조작하는 탭이 하나여야 헷갈리지 않는다)
-    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: 'window.open = (u) => { if (u) location.href = u; return window; };' });
+    await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: OPEN_HERE });
+    await this.watchFrames(cdp);
     if (!this.headless) cdp.send('Page.bringToFront').catch(() => {});
     this.cdp = cdp;
     return cdp;
   }
 
-  async eval(fn, arg, signal) {
+  /** 다른 사이트의 iframe 은 따로 떨어진 프로세스에서 돈다. 생기는 대로 붙어 두어야 읽고 누를 수 있다 */
+  async watchFrames(cdp) {
+    cdp.children = new Map(); // sessionId → { frameId, parent: 부모의 sessionId }
+    cdp.loading = new Set(); // 읽는 중인 안쪽 화면
+    const attach = { autoAttach: true, waitForDebuggerOnStart: false, flatten: true };
+    cdp.on('Target.attachedToTarget', ({ sessionId, targetInfo }, parent) => {
+      if (targetInfo.type !== 'iframe') return;
+      cdp.children.set(sessionId, { frameId: targetInfo.targetId, parent });
+      const quiet = (method, params) => cdp.send(method, params, 5000, sessionId).catch(() => {});
+      quiet('Page.enable');
+      quiet('Target.setAutoAttach', attach);
+      quiet('Page.addScriptToEvaluateOnNewDocument', { source: OPEN_HERE, runImmediately: true });
+    });
+    cdp.on('Target.detachedFromTarget', ({ sessionId }) => {
+      cdp.loading.delete(cdp.children.get(sessionId)?.frameId);
+      cdp.children.delete(sessionId);
+    });
+    cdp.on('Page.frameStartedLoading', ({ frameId }) => cdp.loading.add(frameId));
+    for (const name of ['Page.frameStoppedLoading', 'Page.frameDetached']) cdp.on(name, ({ frameId }) => cdp.loading.delete(frameId));
+    await cdp.send('Target.setAutoAttach', attach);
+  }
+
+  /** 화면 하나에서 함수를 실행한다. frame 을 생략하면 페이지의 맨 바깥 화면이다 */
+  async eval(fn, arg, signal, frame = {}) {
     const cdp = await this.page(signal);
-    const r = await cdp.send('Runtime.evaluate', { expression: `(${fn})(${JSON.stringify(arg)})`, returnByValue: true, awaitPromise: true });
+    const r = await cdp.send('Runtime.evaluate', { expression: `(${fn})(${JSON.stringify(arg)})`, contextId: frame.contextId, returnByValue: true, awaitPromise: true }, frame.contextId ? 5000 : 30_000, frame.sessionId);
     if (r.exceptionDetails) throw new BrowserError(`페이지에서 실행하지 못했습니다: ${r.exceptionDetails.exception?.description?.split('\n')[0] || r.exceptionDetails.text}`);
     return r.result.value;
+  }
+
+  /** iframe 요소를 부모 화면에서 찾아 보이는지 확인하고, corner 면 왼쪽 위 자리를 돌려준다 */
+  async owner(cdp, frameId, parent, corner = false) {
+    const call = (method, params) => cdp.send(method, params, 5000, parent);
+    const { backendNodeId } = await call('DOM.getFrameOwner', { frameId });
+    if (corner) {
+      const { model } = await call('DOM.getBoxModel', { backendNodeId });
+      return { x: model.content[0], y: model.content[1] };
+    }
+    const { object } = await call('DOM.resolveNode', { backendNodeId });
+    return (await call('Runtime.callFunctionOn', { objectId: object.objectId, functionDeclaration: String(frameVisible), returnByValue: true })).result.value;
+  }
+
+  /** 보이는 안쪽 화면을 바깥에서 안쪽 순서로 모은다. 숨은 화면은 그 안까지 뺀다 */
+  async innerFrames(signal) {
+    const cdp = await this.page(signal);
+    const out = [];
+    let skipped = 0;
+    const visit = async (tree, sessionId) => {
+      for (const child of tree.childFrames || []) await add(child.frame.id, sessionId, sessionId, child);
+      // 다른 프로세스의 iframe 은 이 나무에 없으므로 붙어 둔 목록에서 찾는다
+      for (const [id, c] of [...cdp.children]) {
+        if (c.parent !== sessionId || c.owner !== undefined) continue;
+        c.owner = tree.frame.id;
+        await add(c.frameId, sessionId, id, null);
+      }
+    };
+    const add = async (frameId, parent, sessionId, tree) => {
+      try {
+        if (!(await this.owner(cdp, frameId, parent))) return;
+        if (out.length >= FRAME_MAX) {
+          skipped++;
+          return;
+        }
+        // 페이지의 스크립트와 섞이지 않는 자리에서 실행한다. 요소와 속성은 함께 쓴다
+        const { executionContextId } = await cdp.send('Page.createIsolatedWorld', { frameId, worldName: 'pixel' }, 5000, sessionId);
+        out.push({ sessionId, contextId: executionContextId });
+        await visit(tree || (await cdp.send('Page.getFrameTree', {}, 5000, sessionId)).frameTree, sessionId);
+      } catch (e) {
+        if (signal?.aborted) throw e;
+        skipped++;
+      }
+    };
+    for (const c of cdp.children.values()) delete c.owner;
+    await visit((await cdp.send('Page.getFrameTree')).frameTree, undefined);
+    return { list: out, skipped };
   }
 
   /** 누르거나 입력한 뒤 페이지가 바뀌고 그려질 때까지 기다린다 */
@@ -294,6 +377,8 @@ export class Browser {
       }
       await sleep(200, signal);
     }
+    // 안쪽 화면만 바뀐 경우. 끝없이 읽는 광고도 있어 3초까지만 기다린다
+    for (let i = 0; i < 15 && this.cdp?.loading.size; i++) await sleep(200, signal);
     await sleep(250, signal);
   }
 
@@ -304,9 +389,28 @@ export class Browser {
     return next;
   }
 
-  async snapshot({ offset = 0, textMax = 6000, itemMax = 120 } = {}, signal) {
-    const s = await this.eval(snapshotInPage, { offset, textMax, itemMax }, signal);
-    let out = format(s, offset);
+  async snapshot({ offset = 0, textMax = 6000, refFrom = 1, itemMax = 120 } = {}, signal) {
+    const inner = await this.innerFrames(signal);
+    const s = await this.eval(snapshotInPage, { start: 0, from: refFrom, itemMax }, signal);
+    this.frames = [{ first: 1, last: s.last }];
+    let { text, last } = s;
+    const items = [...s.items];
+    let n = 0;
+    for (const frame of inner.list) {
+      try {
+        const f = await this.eval(snapshotInPage, { start: last, from: refFrom, itemMax }, signal, frame);
+        if (!f.text && f.last === last) continue;
+        n++;
+        this.frames.push({ ...frame, first: last + 1, last: f.last });
+        text += `${text ? '\n\n' : ''}[안쪽 화면 ${n}: ${f.url.slice(0, 200)}]\n${f.text}`;
+        for (const it of f.items) items.push({ ...it, frame: n });
+        last = f.last;
+      } catch (e) {
+        if (e.name === 'AbortError' || signal?.aborted) throw e;
+        inner.skipped++; // 읽는 사이에 사라졌다
+      }
+    }
+    let out = format({ ...s, text: text.slice(offset, offset + textMax), total: text.length, items, count: last, skipped: inner.skipped }, offset);
     if (this.notes.length) out = `${this.notes.splice(0).join('\n')}\n\n${out}`;
     return { text: out, title: s.title, url: s.url };
   }
@@ -322,26 +426,71 @@ export class Browser {
     });
   }
 
-  read(offset = 0, signal) {
-    return this.run(() => this.snapshot({ offset, textMax: 10_000 }, signal));
+  read({ offset = 0, refFrom = 1 } = {}, signal) {
+    return this.run(() => this.snapshot({ offset, refFrom: Math.max(1, refFrom), textMax: 10_000 }, signal));
   }
 
-  /** ref 번호의 요소를 화면에 보이게 하고 가운데 좌표를 돌려준다 */
+  /** ref 번호의 요소를 화면에 보이게 하고 가운데 좌표를 돌려준다. 요소가 있는 화면(frame)도 함께 준다 */
   async locate(ref, signal) {
-    const box = await this.eval(
-      (r) => {
-        const el = document.querySelector(`[data-pixel-ref="${r}"]`);
-        if (!el) return null;
-        if (el.tagName === 'A') el.removeAttribute('target');
-        el.scrollIntoView({ block: 'center', inline: 'center' });
-        const b = el.getBoundingClientRect();
-        return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
-      },
-      Number(ref),
-      signal,
-    );
+    const cdp = await this.page(signal);
+    const frame = this.frames.find((f) => ref >= f.first && ref <= f.last) || {};
+    const find = (r) => {
+      const el = document.querySelector(`[data-pixel-ref="${r}"]`);
+      if (!el) return null;
+      // 새 탭으로 여는 링크는 지금 자리에서 연다. 페이지 안의 다른 화면을 여는 링크는 그대로 둔다
+      if (el.tagName === 'A' && el.target && !/^_(self|parent|top)$/i.test(el.target)) {
+        let inside = false;
+        try {
+          inside = window.top.frames[el.target]?.top === window.top;
+        } catch {
+          // 다른 사이트의 화면이라 볼 수 없다
+        }
+        if (!inside) el.removeAttribute('target');
+      }
+      el.scrollIntoView({ block: 'center', inline: 'center' });
+      const b = el.getBoundingClientRect();
+      return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
+    };
+    let box = null;
+    try {
+      box = await this.eval(find, Number(ref), signal, frame);
+      if (box && frame.contextId) box = await this.settled(() => this.toPage(cdp, ref, frame), signal);
+    } catch (e) {
+      // 안쪽 화면이 다른 페이지로 바뀌었거나 사라졌다
+      if (!frame.contextId || !(e instanceof BrowserError)) throw e;
+      box = null;
+    }
     if (!box) throw new BrowserError(`${ref}번 요소가 없습니다. 페이지가 바뀌었을 수 있으니 browser_read 로 번호를 다시 확인합니다.`);
-    return box;
+    return { ...box, frame };
+  }
+
+  /** 다른 프로세스의 바깥 화면은 조금 늦게 따라 움직인다. 자리가 세 번 이어서 같을 때까지(2초까지만) 다시 잰다 */
+  async settled(measure, signal) {
+    let at = await measure();
+    for (let i = 0, same = 0; at && i < 20 && same < 2; i++) {
+      await sleep(100, signal);
+      const next = await measure();
+      same = next && Math.abs(next.x - at.x) < 1 && Math.abs(next.y - at.y) < 1 ? same + 1 : 0;
+      at = next;
+    }
+    return at;
+  }
+
+  /** 안쪽 화면에 있는 요소의 가운데를 페이지 전체 기준의 좌표로 구한다 */
+  async toPage(cdp, ref, { sessionId, contextId }) {
+    const r = await cdp.send('Runtime.evaluate', { expression: `document.querySelector('[data-pixel-ref="${Number(ref)}"]')`, contextId }, 5000, sessionId);
+    const { quads } = await cdp.send('DOM.getContentQuads', { objectId: r.result.objectId }, 5000, sessionId);
+    if (!quads.length) return null;
+    const q = quads[0];
+    let x = (q[0] + q[2] + q[4] + q[6]) / 4;
+    let y = (q[1] + q[3] + q[5] + q[7]) / 4;
+    // 좌표는 그 프로세스의 맨 바깥 화면이 기준이다. 다른 프로세스에 든 만큼 iframe 의 자리를 더한다
+    for (let c = cdp.children.get(sessionId); c; c = cdp.children.get(c.parent)) {
+      const at = await this.owner(cdp, c.frameId, c.parent, true);
+      x += at.x;
+      y += at.y;
+    }
+    return { x, y };
   }
 
   click(ref, signal) {
@@ -357,7 +506,7 @@ export class Browser {
   type(ref, text, { submit = false } = {}, signal) {
     return this.run(async () => {
       const cdp = await this.page(signal);
-      await this.locate(ref, signal);
+      const { frame } = await this.locate(ref, signal);
       // 목록(select)은 글이 맞는 항목을 고른다
       const picked = await this.eval(
         ({ r, t }) => {
@@ -378,6 +527,7 @@ export class Browser {
         },
         { r: Number(ref), t: String(text) },
         signal,
+        frame,
       );
       if (picked && !picked.ok) throw new BrowserError(`목록에 "${text}" 항목이 없습니다. 고를 수 있는 항목: ${picked.options.join(', ')}`);
       if (!picked) {

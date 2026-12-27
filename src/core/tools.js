@@ -623,11 +623,12 @@ const TOOLS = {
   browser_read: {
     web: true,
     browser: true,
-    def: def('browser_read', '브라우저 창에 지금 열린 페이지의 글과 요소 번호를 다시 읽는다. 긴 글은 offset 으로 이어서 읽는다.', {
+    def: def('browser_read', '브라우저 창에 지금 열린 페이지의 글과 요소 번호를 다시 읽는다. 긴 글은 offset 으로 이어서 읽고, 요소가 많으면 ref_from 으로 뒤 번호를 본다.', {
       offset: { type: 'integer', description: '읽기 시작할 글자 위치. 처음에는 생략한다' },
+      ref_from: { type: 'integer', description: '목록에 보일 첫 요소 번호. 처음에는 생략한다' },
     }),
-    async run({ offset = 0 }, { browser, signal }) {
-      const r = await need(browser).read(offset, signal);
+    async run({ offset = 0, ref_from: refFrom = 1 }, { browser, signal }) {
+      const r = await need(browser).read({ offset, refFrom }, signal);
       return { text: r.text, summary: r.title || r.url };
     },
   },
