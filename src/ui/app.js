@@ -405,6 +405,19 @@ const folder = () => (useFolder ? state.lastFolder : null);
 const active = () => state.profiles.find((p) => p.id === state.activeProfile);
 const isBusy = () => Boolean(chat?.id && busy.has(chat.id));
 
+/** 마지막으로 쓴 때를 짧게: 방금, 12분 전, 3시간 전, 어제, 4일 전, 12월 3일 */
+function ago(t, now = Date.now()) {
+  const min = Math.floor((now - t) / 60_000);
+  if (min < 1) return '방금';
+  if (min < 60) return `${min}분 전`;
+  const days = Math.round((new Date(now).setHours(0, 0, 0, 0) - new Date(t).setHours(0, 0, 0, 0)) / 864e5);
+  if (days <= 0) return `${Math.floor(min / 60)}시간 전`;
+  if (days === 1) return '어제';
+  if (days < 7) return `${days}일 전`;
+  const d = new Date(t);
+  return d.getFullYear() === new Date(now).getFullYear() ? `${d.getMonth() + 1}월 ${d.getDate()}일` : `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.`;
+}
+
 /** 대화 목록의 한 줄 */
 function chatRow(c) {
   const row = el('div', `chat${c.id === chat?.id ? ' on' : ''}${busy.has(c.id) ? ' busy' : ''}`);
@@ -441,7 +454,10 @@ function chatRow(c) {
     if (chat?.id === c.id) newChat();
     else renderChrome();
   };
-  row.append(open, pin, ren, del);
+  // 마지막으로 쓴 때. 마우스를 올리면 단추들이 그 자리에 나온다
+  const when = el('span', 'when', ago(c.updated));
+  when.title = new Date(c.updated).toLocaleString('ko', { dateStyle: 'medium', timeStyle: 'short' });
+  row.append(open, when, pin, ren, del);
   return row;
 }
 
@@ -485,26 +501,14 @@ function renameRow(row, c) {
 }
 
 const NO_FOLDER = '';
-/** 대화 목록: 날짜별(오늘·지난 7일·이전) 또는 폴더별. 폴더별은 최근에 쓴 폴더가 위에 오고, 머리를 눌러 접는다 */
+/** 대화 목록: 프로젝트(대화를 나눈 폴더)별로 묶는다. 최근에 쓴 프로젝트가 위에 오고, 머리를 눌러 접는다 */
 function renderChats(nav) {
-  const byFolder = state.chatGroup === 'folder';
-  for (const b of $('chat-sort').querySelectorAll('button')) b.setAttribute('aria-pressed', String((b.dataset.g === 'folder') === byFolder));
-  // 고정한 대화는 어느 보기에서든 맨 위에 둔다
+  // 고정한 대화는 맨 위에 둔다
   const pinned = state.chats.filter((c) => c.pinned);
   const rest = state.chats.filter((c) => !c.pinned);
   if (pinned.length) {
     nav.append(el('h3', 'pinned', '고정'));
     for (const c of pinned) nav.append(chatRow(c));
-  }
-  if (!byFolder) {
-    let group = '';
-    const today = new Date().setHours(0, 0, 0, 0);
-    for (const c of rest) {
-      const name = c.updated >= today ? '오늘' : c.updated >= today - 6 * 864e5 ? '지난 7일' : '이전';
-      if (name !== group) nav.append(el('h3', '', (group = name)));
-      nav.append(chatRow(c));
-    }
-    return;
   }
   const groups = new Map();
   for (const c of rest) {
@@ -545,13 +549,6 @@ function renderChats(nav) {
     nav.append(line);
     if (!shut) for (const c of list) nav.append(chatRow(c));
   }
-}
-
-for (const b of $('chat-sort').querySelectorAll('button')) {
-  b.onclick = async () => {
-    state = await ask('chatGroup', b.dataset.g);
-    renderChrome();
-  };
 }
 
 // ---------- 대화 찾기 ----------

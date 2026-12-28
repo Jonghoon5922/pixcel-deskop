@@ -303,3 +303,7 @@ nav .group-new:hover, nav .group-new:focus-visible { color: var(--ink); }
 .tool-picks label.check { flex: none; }
 label.title-check { margin-top: 14px; }
 .sub-form textarea { display: block; width: 100%; box-sizing: border-box; resize: vertical; padding: 8px 10px; background: var(--desk); border: 1px solid var(--line); border-radius: 2px; font: 14px/1.6 var(--body); }
+
+/* 대화 줄의 마지막으로 쓴 때. 마우스를 올리거나 단추에 초점이 가면 단추들에 자리를 내준다 */
+.chat .when { flex: none; padding: 0 8px 0 4px; font-size: 11px; color: var(--soft); white-space: nowrap; }
+.chat:hover .when, .chat:focus-within .when, .chat.renaming .when { display: none; }

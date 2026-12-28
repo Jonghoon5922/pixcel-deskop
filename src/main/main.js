@@ -288,7 +288,6 @@ function state() {
     activeProfile: store.settings.activeProfile,
     lastFolder: store.settings.lastFolder && fs.existsSync(store.settings.lastFolder) ? store.settings.lastFolder : null,
     chats: store.list(),
-    chatGroup: store.settings.chatGroup === 'date' ? 'date' : 'folder', // 고른 적이 없으면 프로젝트(폴더)별
     foldedGroups: store.settings.foldedGroups || [],
     running: [...running.keys()],
     mcpReady: mcpState().filter((m) => m.status === 'ready').length,
@@ -848,12 +847,7 @@ function registerIpc() {
     return skillState();
   });
 
-  // 대화 목록을 날짜별·폴더별로 묶는 방식과 접어 둔 폴더
-  handle('chat-group', (mode) => {
-    store.settings.chatGroup = mode === 'folder' ? 'folder' : 'date';
-    store.saveSettings();
-    return state();
-  });
+  // 대화 목록에서 접어 둔 프로젝트(폴더)
   handle('fold-group', ({ key, folded } = {}) => {
     const set = new Set(store.settings.foldedGroups || []);
     if (folded) set.add(String(key ?? ''));

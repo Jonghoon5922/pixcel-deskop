@@ -152,8 +152,8 @@ vllm serve <모델> --enable-auto-tool-choice --tool-call-parser <파서>
 
 ## 대화 목록
 
-- **프로젝트별 보기:** 대화를 나눈 폴더가 곧 프로젝트다. 목록은 기본으로 프로젝트(대화의 `folder`)마다 묶고, **날짜별**로 바꿀 수 있다. 묶음 제목 옆의 **＋**는 그 폴더에서 새 대화를 시작한다(`use-folder`: 이미 대화에 쓰인 폴더만 받는다).
-- **고정:** 대화의 **고정**을 누르면 `pinned: true`가 남고, 어느 보기에서든 맨 위의 "고정" 묶음에 나온다(`Store.pin`). 고정과 이름 바꾸기는 `Store.patch`로 겉 정보만 고치므로 `updated`가 바뀌지 않는다.
+- **프로젝트별 보기:** 대화를 나눈 폴더가 곧 프로젝트다. 목록은 프로젝트(대화의 `folder`)마다 묶고, 최근에 쓴 프로젝트와 대화가 위에 온다. 날짜별 보기는 없앴고, 대신 대화 줄 오른쪽에 마지막으로 쓴 때("12분 전", "어제")를 보인다. 묶음 제목 옆의 **＋**는 그 폴더에서 새 대화를 시작한다(`use-folder`: 이미 대화에 쓰인 폴더만 받는다).
+- **고정:** 대화의 **고정**을 누르면 `pinned: true`가 남고, 맨 위의 "고정" 묶음에 나온다(`Store.pin`). 고정과 이름 바꾸기는 `Store.patch`로 겉 정보만 고치므로 `updated`가 바뀌지 않는다.
 - **찾는 범위:** 폴더를 열어 두었으면 대화 찾기는 그 프로젝트의 대화에서 먼저 찾고(`Store.search(query, limit, { folder })`), **전체**로 넓힐 수 있다. CLI는 `pixel search 낱말 --here`.
 - **제목 자동 짓기:** 새 대화의 첫 답이 끝나면 모델이 첫 질문과 답을 보고 제목을 짓는다(`src/core/title.js`, `Workspace.autoTitle`). 지은 대화에는 `titled: true`가 남아 다시 짓지 않는다. 직접 붙인 이름(`named`)은 건드리지 않고, 예약 실행과 CLI 대화에는 짓지 않는다. 쓸 수 없는 글(빈 글, 60자 초과)이 오거나 요청이 실패하면 첫 질문의 앞 40자를 그대로 둔다. 연결 설정의 **대화 제목 자동으로 짓기**(`autoTitle`)로 끈다. 답은 이미 화면에 나간 뒤에 따로 요청하므로 답이 늦어지지 않는다.
 - **질문 미리 적기:** 답하는 동안 적어 보낸 질문은 화면이 대화마다 하나씩 맡아 두었다가, 답이 잘 끝나면(`done`) 이어서 보낸다. 멈췄거나 문제가 생겼으면 입력 칸에 돌려놓는다. 이때 대화의 폴더는 바꾸지 않는다(`send`의 `keepFolder`). 앱을 끄면 맡아 둔 질문은 사라진다.
@@ -361,7 +361,7 @@ pixel --input-format stream-json --output-format stream-json
 | `src/ui/` | 채팅 화면. `crew-art.js`와 글꼴은 PixelCrew에서 복사했다 |
 
 - 설정과 대화는 `%APPDATA%\PixelDesktop`에 저장한다. API 키는 암호화하지만 대화는 암호화하지 않는다.
-- 대화 화면은 답변 하나에서 도구를 쓰면 생각 과정·도구 호출·중간 설명을 `details.work` 묶음 하나에 넣고 최종 답만 밖에 둔다. 걸린 시간은 질문의 `_ts`부터 마지막 메시지의 `_ts`까지다. 대화 목록은 프로젝트별(대화의 `folder`, 기본) 또는 날짜별로 묶는다. 고른 보기는 `settings.json`의 `chatGroup`에, 접은 폴더는 `foldedGroups`에 남는다.
+- 대화 화면은 답변 하나에서 도구를 쓰면 생각 과정·도구 호출·중간 설명을 `details.work` 묶음 하나에 넣고 최종 답만 밖에 둔다. 걸린 시간은 질문의 `_ts`부터 마지막 메시지의 `_ts`까지다. 대화 목록은 프로젝트(대화의 `folder`)별로 묶는다. 접은 폴더는 `settings.json`의 `foldedGroups`에 남는다.
 - API 키, MCP 환경 변수와 헤더는 Windows DPAPI(현재 사용자 범위)로 암호화해 `dpapi:`로 시작하는 값으로 저장한다(`src/core/secret.js`). 데스크탑과 CLI(`pixel`)가 같은 값을 풀 수 있게 하려고 Electron `safeStorage` 대신 이 방식을 쓴다. crypt32.dll을 koffi(FFI)로 직접 부르고, koffi를 쓸 수 없으면 PowerShell로 부른다. 값은 명령줄이 아니라 표준 입력으로 넘긴다.
 - 예전 판이 `safeStorage`로 저장한 값은 앱을 켤 때 모두 DPAPI 형식으로 옮긴다(`node tests/migrate-check.mjs`로 확인). 암호화된 값은 그 PC의 그 Windows 계정에서만 풀린다. Windows가 아닌 운영체제에서는 `safeStorage`를 그대로 쓴다.
 - 읽을 수 있는 형식은 텍스트, PDF, docx, xlsx, pptx, hwpx, hwp다(`src/core/documents.js`).

@@ -564,19 +564,15 @@ try {
 
   // 대화 목록을 폴더별로 묶고 접는다. 고른 보기는 설정에 남는다
   const dated = await js(`document.querySelectorAll('#chats .chat').length`);
-  assert.equal(await js(`document.querySelector('#chat-sort [data-g="folder"]').getAttribute('aria-pressed')`), 'true', '고른 적이 없으면 프로젝트별로 보인다');
-  assert.equal(await js(`document.querySelector('#chat-sort [data-g="folder"]').textContent`), '프로젝트별');
-  await click('#chat-sort [data-g="date"]');
-  await until(`document.querySelector('#chats h3')?.textContent === '오늘'`, '날짜별 목록');
-  await click('#chat-sort [data-g="folder"]');
+  assert.equal(await js(`document.getElementById('chat-sort')`), null, '보기는 프로젝트별 하나다');
+  assert.match(await js(`document.querySelector('#chats .chat .when').textContent`), /^(방금|\d+분 전)$/, '대화 줄에 마지막으로 쓴 때를 보인다');
   await until(`document.querySelector('#chats .group')`, '폴더별 목록');
   assert.deepEqual(await js(`[...document.querySelectorAll('#chats .group')].map((g) => g.querySelector('.name').textContent + ':' + g.querySelector('.n').textContent)`), [`총무팀 문서:${dated - 1}`, '폴더 없이 나눈 대화:1'], '연 폴더별로 묶고, 폴더를 닫고 나눈 대화는 맨 아래에 둔다');
-  assert.equal(await js(`document.querySelector('#chat-sort [data-g="folder"]').getAttribute('aria-pressed')`), 'true');
   await shot('9b-폴더별');
   await click('#chats .group');
   await until(`document.querySelector('#chats .group.shut')`, '폴더 접기');
   assert.equal(await js(`document.querySelectorAll('#chats .chat').length`), 1, '접은 폴더의 대화만 숨긴다');
-  assert.match(await fs.readFile(path.join(data, 'settings.json'), 'utf8'), /"chatGroup":\s*"folder"/);
+  assert.match(await fs.readFile(path.join(data, 'settings.json'), 'utf8'), /"foldedGroups"/, '접은 폴더는 설정에 남는다');
   await click('#chats .group');
   await until(`document.querySelectorAll('#chats .chat').length === ${dated}`, '폴더 펼치기');
 
@@ -607,11 +603,6 @@ try {
   assert.equal(await js(`document.querySelectorAll('#chats .group').length`), 1, '고정한 대화는 원래 묶음에서 뺀다');
   assert.match(await fs.readFile(path.join(data, 'conversations', (await fs.readdir(path.join(data, 'conversations'))).find((f) => f.endsWith('.json'))), 'utf8'), /"messages"/);
   await shot('9d-고정');
-  await click('#chat-sort [data-g="date"]');
-  await until(`document.querySelectorAll('#chats h3').length >= 2`, '날짜별에서도 고정');
-  assert.equal(await js(`document.querySelector('#chats h3').textContent`), '고정');
-  await click('#chat-sort [data-g="folder"]');
-  await until(`document.querySelector('#chats .group')`, '다시 프로젝트별');
   assert.equal(await js(`document.querySelector('#chats .chat .pin').textContent`), '해제');
   await click('#chats .chat .pin');
   await until(`!document.querySelector('#chats h3.pinned')`, '고정 풀기');
@@ -623,8 +614,6 @@ try {
   await click('#chats .group-new');
   await until(`document.getElementById('folder').textContent === '폴더: 총무팀 문서'`, '프로젝트에서 새 대화');
   assert.ok(await js(`Boolean(document.querySelector('.hello'))`));
-  await click('#chat-sort [data-g="date"]');
-  await until(`document.querySelector('#chats h3')`, '날짜별 목록');
 
   // 문서 형식: PDF 와 xlsx 를 실제로 읽는다(포장된 앱에서 라이브러리 경로가 깨지지 않았는지)
   await click('#new-chat');

@@ -18,7 +18,6 @@ contextBridge.exposeInMainWorld('pixel', {
   agentRead: call('agent-read'),
   agentSave: call('agent-save'),
   agentDelete: call('agent-delete'),
-  chatGroup: call('chat-group'),
   foldGroup: call('fold-group'),
   send: call('send'),
   resend: call('resend'),
