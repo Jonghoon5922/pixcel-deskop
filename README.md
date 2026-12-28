@@ -150,6 +150,14 @@ vllm serve <모델> --enable-auto-tool-choice --tool-call-parser <파서>
   - 데스크탑: 창 위쪽 **내보내기**를 누르고 저장할 곳을 고른다.
   - CLI: `pixel export <ID 앞부분> [파일]`, 대화형 `/export [파일]`(파일을 안 주면 작업 폴더에 `제목.md`, 있으면 `제목 (2).md`).
 
+## 대화 목록
+
+- **프로젝트별 보기:** 대화를 나눈 폴더가 곧 프로젝트다. 목록은 기본으로 프로젝트(대화의 `folder`)마다 묶고, **날짜별**로 바꿀 수 있다. 묶음 제목 옆의 **＋**는 그 폴더에서 새 대화를 시작한다(`use-folder`: 이미 대화에 쓰인 폴더만 받는다).
+- **고정:** 대화의 **고정**을 누르면 `pinned: true`가 남고, 어느 보기에서든 맨 위의 "고정" 묶음에 나온다(`Store.pin`). 고정과 이름 바꾸기는 `Store.patch`로 겉 정보만 고치므로 `updated`가 바뀌지 않는다.
+- **찾는 범위:** 폴더를 열어 두었으면 대화 찾기는 그 프로젝트의 대화에서 먼저 찾고(`Store.search(query, limit, { folder })`), **전체**로 넓힐 수 있다. CLI는 `pixel search 낱말 --here`.
+- **제목 자동 짓기:** 새 대화의 첫 답이 끝나면 모델이 첫 질문과 답을 보고 제목을 짓는다(`src/core/title.js`, `Workspace.autoTitle`). 지은 대화에는 `titled: true`가 남아 다시 짓지 않는다. 직접 붙인 이름(`named`)은 건드리지 않고, 예약 실행과 CLI 대화에는 짓지 않는다. 쓸 수 없는 글(빈 글, 60자 초과)이 오거나 요청이 실패하면 첫 질문의 앞 40자를 그대로 둔다. 연결 설정의 **대화 제목 자동으로 짓기**(`autoTitle`)로 끈다. 답은 이미 화면에 나간 뒤에 따로 요청하므로 답이 늦어지지 않는다.
+- **질문 미리 적기:** 답하는 동안 적어 보낸 질문은 화면이 대화마다 하나씩 맡아 두었다가, 답이 잘 끝나면(`done`) 이어서 보낸다. 멈췄거나 문제가 생겼으면 입력 칸에 돌려놓는다. 이때 대화의 폴더는 바꾸지 않는다(`send`의 `keepFolder`). 앱을 끄면 맡아 둔 질문은 사라진다.
+
 ## 대화 이름 바꾸기
 
 - 대화 이름은 처음에는 첫 질문의 앞 40자다. `Store.rename`으로 바꾸면 대화에 `named: true`가 남고, 이후 첫 질문을 고쳐도 이름을 덮어쓰지 않는다. 이름만 바꿀 때는 `updated`를 그대로 두어 목록 순서가 바뀌지 않는다. 공백은 하나로 줄이고 80자까지 받는다.
@@ -203,7 +211,7 @@ description: 출장 보고서를 회사 양식으로 정리한다. 출장 내역
 
 - 한 번에 나온 `run_agent` 호출은 동시에 진행한다(최대 4개). 결과는 호출한 순서대로 받는다.
 - 하위 에이전트는 다시 맡기지 않고, 기억을 남기지 않으며, 도구를 15번까지 쓴다. 파일을 바꾸는 도구는 하위 에이전트가 불러도 사용자에게 승인을 받는다. 승인 창에는 어느 하위 작업의 요청인지 함께 보여 준다.
-- 역할을 정한 에이전트는 Claude Code와 같은 형식의 `.md` 파일로 둔다. 앱의 `agents` 폴더나 열린 폴더의 `.claude/agents`에서 읽는다. `tools`에는 픽셀 이름(`read_document`)이나 Claude Code 이름(`Read`)을 쉼표로 적는다. `model`에는 LLM 연결의 표시 이름이나 모델 이름을 적는다(대소문자 무시, `org/name`이면 `name`만 적어도 된다). 그 연결로 하위 에이전트를 돌리고, 결과 줄에 모델 이름이 붙는다. 비우거나 `inherit`이면 대화와 같은 모델을 쓴다. 맞는 연결이 없으면 같은 모델로 진행하고 결과 끝에 그 사실을 적는다. Claude Code의 `sonnet`·`opus` 같은 이름은 같은 이름의 연결이 있을 때만 맞는다.
+- 역할을 정한 에이전트는 Claude Code와 같은 형식의 `.md` 파일이다. **도구와 훅** 창의 **에이전트 만들기**로 만들고 고치고 지운다(`agentText`, `saveAgent`, `removeAgent`). 저장할 곳은 둘 중에서 고른다. **모든 대화**는 앱의 `agents` 폴더(`%APPDATA%\PixelDesktop\agents`), **이 프로젝트만**은 열린 폴더의 `.claude/agents`다. 파일을 직접 넣어도 되고, 이름이 같으면 프로젝트의 것을 쓴다. 창에서는 이름(영문 소문자·숫자·하이픈), 언제 맡길지(`description`), 역할(본문), 쓸 도구, 모델을 정한다. 도구를 고르지 않으면 `tools`를 적지 않아 맡긴 대화와 같은 도구를 쓴다. `tools`에는 픽셀 이름(`read_document`)이나 Claude Code 이름(`Read`)을 쉼표로 적는다. `model`에는 LLM 연결의 표시 이름이나 모델 이름을 적는다(대소문자 무시, `org/name`이면 `name`만 적어도 된다). 그 연결로 하위 에이전트를 돌리고, 결과 줄에 모델 이름이 붙는다. 비우거나 `inherit`이면 대화와 같은 모델을 쓴다. 맞는 연결이 없으면 같은 모델로 진행하고 결과 끝에 그 사실을 적는다. Claude Code의 `sonnet`·`opus` 같은 이름은 같은 이름의 연결이 있을 때만 맞는다.
 
   ```markdown
   ---
@@ -322,7 +330,7 @@ pixel -p "질문"                답만 출력하고 끝낸다. 표준 입력으
 pixel -c / -r <ID 앞부분>      이 폴더의 마지막 대화 / 그 대화를 이어 간다
 pixel -m <연결 이름|모델명>     다른 연결로 답한다
 pixel list [--json]            대화 목록
-pixel search <낱말...> [--json] 지난 대화 찾기(제목, 질문, 답, 첨부 이름)
+pixel search <낱말...> [--json] [--here] 지난 대화 찾기(제목, 질문, 답, 첨부 이름). --here 는 이 폴더의 대화만
 pixel export <ID 앞부분> [파일]  대화를 Markdown 으로 내보낸다(파일이 없으면 화면에 출력)
 /export [파일]                  (대화형에서) 이 대화를 Markdown 파일로 저장한다
 /rename <이름>                  (대화형에서) 이 대화의 이름을 바꾼다
@@ -353,7 +361,7 @@ pixel --input-format stream-json --output-format stream-json
 | `src/ui/` | 채팅 화면. `crew-art.js`와 글꼴은 PixelCrew에서 복사했다 |
 
 - 설정과 대화는 `%APPDATA%\PixelDesktop`에 저장한다. API 키는 암호화하지만 대화는 암호화하지 않는다.
-- 대화 화면은 답변 하나에서 도구를 쓰면 생각 과정·도구 호출·중간 설명을 `details.work` 묶음 하나에 넣고 최종 답만 밖에 둔다. 걸린 시간은 질문의 `_ts`부터 마지막 메시지의 `_ts`까지다. 대화 목록은 날짜별 또는 폴더별(대화의 `folder`)로 묶는다. 고른 보기는 `settings.json`의 `chatGroup`에, 접은 폴더는 `foldedGroups`에 남는다.
+- 대화 화면은 답변 하나에서 도구를 쓰면 생각 과정·도구 호출·중간 설명을 `details.work` 묶음 하나에 넣고 최종 답만 밖에 둔다. 걸린 시간은 질문의 `_ts`부터 마지막 메시지의 `_ts`까지다. 대화 목록은 프로젝트별(대화의 `folder`, 기본) 또는 날짜별로 묶는다. 고른 보기는 `settings.json`의 `chatGroup`에, 접은 폴더는 `foldedGroups`에 남는다.
 - API 키, MCP 환경 변수와 헤더는 Windows DPAPI(현재 사용자 범위)로 암호화해 `dpapi:`로 시작하는 값으로 저장한다(`src/core/secret.js`). 데스크탑과 CLI(`pixel`)가 같은 값을 풀 수 있게 하려고 Electron `safeStorage` 대신 이 방식을 쓴다. crypt32.dll을 koffi(FFI)로 직접 부르고, koffi를 쓸 수 없으면 PowerShell로 부른다. 값은 명령줄이 아니라 표준 입력으로 넘긴다.
 - 예전 판이 `safeStorage`로 저장한 값은 앱을 켤 때 모두 DPAPI 형식으로 옮긴다(`node tests/migrate-check.mjs`로 확인). 암호화된 값은 그 PC의 그 Windows 계정에서만 풀린다. Windows가 아닌 운영체제에서는 `safeStorage`를 그대로 쓴다.
 - 읽을 수 있는 형식은 텍스트, PDF, docx, xlsx, pptx, hwpx, hwp다(`src/core/documents.js`).

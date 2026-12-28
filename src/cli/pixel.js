@@ -25,7 +25,7 @@ const HELP = `PixelCli ${VERSION} — 픽셀 데스크탑의 터미널판
   pixel [질문]                  대화형으로 시작합니다(질문을 주면 그것부터 보냅니다)
   pixel -p "질문"               답을 출력하고 끝냅니다
   pixel list [--json]           최근 대화 목록을 봅니다
-  pixel search <낱말...> [--json]  지난 대화에서 찾습니다(제목, 질문, 답)
+  pixel search <낱말...> [--json]  지난 대화에서 찾습니다(제목, 질문, 답). --here 는 이 폴더의 대화만
   pixel export <ID> [파일]      대화를 Markdown 으로 내보냅니다(파일을 안 주면 화면에 출력)
 
 옵션
@@ -86,6 +86,7 @@ function parse(argv) {
       yes: { type: 'boolean' },
       'no-mcp': { type: 'boolean' },
       json: { type: 'boolean' },
+      here: { type: 'boolean' },
       'output-format': { type: 'string', default: 'text' },
       'input-format': { type: 'string', default: 'text' },
       version: { type: 'boolean', short: 'v' },
@@ -573,11 +574,11 @@ function listChats(ws, json) {
   if (process.stdout.isTTY) out(dim(`\n이어서 하기: pixel -r <ID 앞부분>   이 폴더의 마지막 대화: pixel -c\n`));
 }
 
-function searchChats(ws, query, json) {
+function searchChats(ws, query, json, folder = null) {
   if (!searchTerms(query).length) throw new CliError('찾을 낱말을 주세요. 예: pixel search 숙박비 한도');
-  const hits = ws.store.search(query);
+  const hits = ws.store.search(query, 50, folder ? { folder } : {});
   if (json) return out(`${JSON.stringify(hits)}\n`);
-  if (!hits.length) return out(`"${query}"이(가) 들어 있는 대화가 없습니다.\n`);
+  if (!hits.length) return out(`"${query}"이(가) 들어 있는 대화가 ${folder ? '이 폴더에 ' : ''}없습니다.\n`);
   const terms = searchTerms(query);
   const shine = (t) => (process.stdout.isTTY ? terms.reduce((x, w) => x.replace(new RegExp(w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), (m) => color('beanie', m)), t) : t);
   for (const h of hits.slice(0, 30)) {
@@ -623,7 +624,7 @@ async function main(argv) {
 
   const ws = new Workspace({ app: 'pixel-cli' });
   if (words.length === 1 && words[0] === 'list' && !opts.print) return listChats(ws, opts.json);
-  if (words[0] === 'search' && !opts.print) return searchChats(ws, words.slice(1).join(' '), opts.json);
+  if (words[0] === 'search' && !opts.print) return searchChats(ws, words.slice(1).join(' '), opts.json, opts.here ? path.resolve(opts.cwd || process.cwd()) : null);
   if (words[0] === 'export' && !opts.print) return exportChat(ws, words[1], words.slice(2).join(' '));
 
   const profile = pickProfile(ws, opts.model);

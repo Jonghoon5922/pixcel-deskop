@@ -58,6 +58,7 @@ let redo = 0; // 질문 고치기·다시 답하기에서 받은 답의 차례
 const llm = await fakeLlm((b) => {
   const last = b.messages.at(-1);
   if (Array.isArray(last.content)) return { text: `그림을 봤습니다 (${last.content.length - 1}장)` };
+  if (b.messages[0].content.includes('대화 제목을 짓는 도우미')) return { text: '**"픽셀이 지은 제목"**.' };
   if (b.messages[0].content.includes('대화 기록을 요약하는 도우미')) return { text: '요약: 국내 출장 규정을 물었다' };
   if (b.tools?.[0].function.name === 'get_office_code') return { calls: [['get_office_code', { office: '서울' }]] };
   if (last.content?.includes('"확인"')) return { text: '확인' };
@@ -173,6 +174,9 @@ try {
   assert.equal(await js(`document.getElementById('f-ctx').value`), '32768');
   await click('#test');
   await until(`document.getElementById('result').textContent.includes('도구 호출도 됩니다')`, '연결 시험');
+  // 제목 자동 짓기는 따로 시험한다. 여기서 꺼 두어 다른 단계의 요청 순서가 바뀌지 않게 한다
+  assert.equal(await js(`document.getElementById('f-autotitle').checked`), true, '제목 자동 짓기는 기본으로 켠다');
+  await click('#f-autotitle');
   await shot('2-연결설정');
   await click('#save');
   await until(`!document.getElementById('settings').open`, '저장');
@@ -259,6 +263,13 @@ try {
   await type('chat-search', '12만 숙박비');
   await until(`document.querySelector('#chats .found-row')`, '대화 찾기');
   assert.match(await js(`document.querySelector('#chats h3').textContent`), /찾은 대화 1개/);
+  // 폴더를 열어 두었으면 그 프로젝트에서 먼저 찾고, '전체'로 넓힐 수 있다
+  assert.equal(await js(`document.querySelector('.find-scope [data-scope="here"]').getAttribute('aria-pressed')`), 'true');
+  assert.ok(!(await js(`document.querySelector('.found-row small').textContent`)).includes('총무팀 문서'));
+  await click('.find-scope [data-scope="all"]');
+  await until(`document.querySelector('.found-row small')?.textContent.includes('총무팀 문서')`, '전체에서 찾기');
+  await click('.find-scope [data-scope="here"]');
+  await until(`document.querySelector('.find-scope [data-scope="here"]')?.getAttribute('aria-pressed') === 'true' && document.querySelector('.found-row')`, '이 프로젝트에서 찾기');
   assert.deepEqual(await js(`[...document.querySelectorAll('.found-row mark')].map((m) => m.textContent)`), ['숙박비', '숙박비', '12만'], '제목과 대목의 낱말을 칠한다');
   await click('#new-chat');
   await click('.found-row');
@@ -553,6 +564,10 @@ try {
 
   // 대화 목록을 폴더별로 묶고 접는다. 고른 보기는 설정에 남는다
   const dated = await js(`document.querySelectorAll('#chats .chat').length`);
+  assert.equal(await js(`document.querySelector('#chat-sort [data-g="folder"]').getAttribute('aria-pressed')`), 'true', '고른 적이 없으면 프로젝트별로 보인다');
+  assert.equal(await js(`document.querySelector('#chat-sort [data-g="folder"]').textContent`), '프로젝트별');
+  await click('#chat-sort [data-g="date"]');
+  await until(`document.querySelector('#chats h3')?.textContent === '오늘'`, '날짜별 목록');
   await click('#chat-sort [data-g="folder"]');
   await until(`document.querySelector('#chats .group')`, '폴더별 목록');
   assert.deepEqual(await js(`[...document.querySelectorAll('#chats .group')].map((g) => g.querySelector('.name').textContent + ':' + g.querySelector('.n').textContent)`), [`총무팀 문서:${dated - 1}`, '폴더 없이 나눈 대화:1'], '연 폴더별로 묶고, 폴더를 닫고 나눈 대화는 맨 아래에 둔다');
@@ -583,6 +598,31 @@ try {
   await until(`[...document.querySelectorAll('#chats .chat .open')].some((b) => b.textContent === '내가 붙인 이름')`, '바꾼 이름');
   assert.deepEqual(await js(`[...document.querySelectorAll('#chats .chat .open')].map((b) => b.textContent)`), [...order.slice(0, -1), '내가 붙인 이름'], '목록 순서는 그대로다');
   assert.match(await js(`document.getElementById('status').textContent`), /대화 이름을 바꿨습니다/);
+
+  // 대화 고정: 고정한 대화는 맨 위의 '고정' 묶음으로 올라가고, 풀면 제자리로 돌아간다
+  const titles = () => js(`[...document.querySelectorAll('#chats .chat .open')].map((b) => b.textContent)`);
+  await js(`[...document.querySelectorAll('#chats .chat')].at(-1).querySelector('.pin').click()`);
+  await until(`document.querySelector('#chats h3.pinned')`, '고정 묶음');
+  assert.equal((await titles())[0], '내가 붙인 이름', '고정한 대화가 맨 위에 온다');
+  assert.equal(await js(`document.querySelectorAll('#chats .group').length`), 1, '고정한 대화는 원래 묶음에서 뺀다');
+  assert.match(await fs.readFile(path.join(data, 'conversations', (await fs.readdir(path.join(data, 'conversations'))).find((f) => f.endsWith('.json'))), 'utf8'), /"messages"/);
+  await shot('9d-고정');
+  await click('#chat-sort [data-g="date"]');
+  await until(`document.querySelectorAll('#chats h3').length >= 2`, '날짜별에서도 고정');
+  assert.equal(await js(`document.querySelector('#chats h3').textContent`), '고정');
+  await click('#chat-sort [data-g="folder"]');
+  await until(`document.querySelector('#chats .group')`, '다시 프로젝트별');
+  assert.equal(await js(`document.querySelector('#chats .chat .pin').textContent`), '해제');
+  await click('#chats .chat .pin');
+  await until(`!document.querySelector('#chats h3.pinned')`, '고정 풀기');
+  assert.deepEqual(await titles(), [...order.slice(0, -1), '내가 붙인 이름'], '풀면 제자리로 돌아간다');
+
+  // 프로젝트 묶음의 ＋ 로 그 폴더에서 새 대화를 시작한다
+  await js(`[...document.querySelectorAll('#chats .group-new')].at(-1).click()`);
+  await until(`document.getElementById('folder').textContent === '폴더 열기' && document.querySelector('.hello')`, '폴더 없이 새 대화');
+  await click('#chats .group-new');
+  await until(`document.getElementById('folder').textContent === '폴더: 총무팀 문서'`, '프로젝트에서 새 대화');
+  assert.ok(await js(`Boolean(document.querySelector('.hello'))`));
   await click('#chat-sort [data-g="date"]');
   await until(`document.querySelector('#chats h3')`, '날짜별 목록');
 
@@ -593,6 +633,97 @@ try {
   await until(`document.getElementById('status').textContent === '다 했습니다'`, '문서 형식 답변 끝');
   assert.equal(await js(`document.querySelectorAll('#log .fail').length`), 0, 'PDF·xlsx 읽기 실패');
   assert.match(await js(`document.getElementById('log').innerText`), /Lodging limit is 120 USD/);
+
+  // 답하는 동안 적은 질문은 맡아 두었다가 답이 끝나면 이어서 보낸다
+  await click('#new-chat');
+  await type('input', '길게 미리 적기');
+  await click('#submit');
+  await until(`document.getElementById('status').textContent === '답변을 쓰고 있습니다'`, '긴 답변 시작');
+  assert.equal(await js(`document.getElementById('submit').textContent`), '멈추기');
+  await type('input', '다시 물음 취소할 것');
+  assert.equal(await js(`document.getElementById('submit').textContent`), '다음에 보내기');
+  await click('#submit');
+  await until(`!document.getElementById('queued').hidden`, '미리 적은 질문');
+  assert.match(await js(`document.getElementById('queued').textContent`), /답이 끝나면 보냅니다다시 물음 취소할 것취소/);
+  assert.equal(await js(`document.getElementById('input').value`), '');
+  assert.equal(await js(`document.getElementById('submit').textContent`), '멈추기');
+  await click('#queued button');
+  assert.equal(await js(`document.getElementById('input').value`), '다시 물음 취소할 것', '취소하면 입력 칸에 돌려놓는다');
+  assert.ok(await js(`document.getElementById('queued').hidden`));
+  await type('input', '다시 물음 미리 적은 것');
+  await js(`document.getElementById('input').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))`);
+  await until(`!document.getElementById('queued').hidden`, 'Enter 로 미리 적기');
+  await shot('9e-미리적기');
+  await until(`/새 답 \\d+: 다시 물음 미리 적은 것/.test(document.getElementById('log').innerText)`, '미리 적은 질문에 답함', 30_000);
+  assert.ok(await js(`document.getElementById('queued').hidden`));
+  assert.equal(await js(`document.querySelectorAll('#log .user').length`), 2);
+
+  // 제목 자동 짓기: 연결 설정에서 켜면 첫 답이 끝난 뒤 모델이 지은 제목이 목록에 나온다
+  await click('#server');
+  await click('#f-autotitle');
+  await click('#save');
+  await until(`!document.getElementById('settings').open`, '제목 짓기 켜기');
+  await click('#new-chat');
+  await type('input', '다시 물음 제목 시험');
+  await click('#submit');
+  await until(`[...document.querySelectorAll('#chats .chat .open')].some((b) => b.textContent === '픽셀이 지은 제목')`, '지은 제목');
+  assert.ok(!(await titles()).includes('다시 물음 제목 시험'));
+  await click('#server');
+  await click('#f-autotitle');
+  await click('#save');
+  await until(`!document.getElementById('settings').open`, '제목 짓기 끄기');
+
+  // 에이전트 만들기: 창에서 만들고, 고치고, 지운다. 파일은 앱의 에이전트 폴더에 Claude Code 형식으로 남는다
+  await click('#tools');
+  await until(`document.getElementById('mcp-dlg').open`, '도구 창');
+  await click('#agent-new');
+  await type('a-name', 'Doc Checker');
+  await type('a-desc', '규정 문서에서 한도를 찾을 때');
+  await type('a-prompt', '당신은 규정 담당자입니다.\n한도를 표로 정리합니다.');
+  await click('#agent-save');
+  await until(`document.getElementById('agent-result').textContent.includes('영문 소문자')`, '이름 확인');
+  await type('a-name', 'doc-checker');
+  await click('#a-all');
+  assert.equal(await js(`document.getElementById('a-tool-box').hidden`), false);
+  await click('#agent-save');
+  await until(`document.getElementById('agent-result').textContent.includes('하나 이상')`, '도구 확인');
+  await click('#a-tools [data-group="read"]');
+  await type('a-extra', 'fake__move_file');
+  await js(`document.getElementById('agent-form').scrollIntoView({ block: 'center' })`);
+  await shot('9f-에이전트만들기');
+  await click('#agent-save');
+  await until(`document.getElementById('agent-form').hidden`, '에이전트 저장');
+  assert.match(await js(`document.getElementById('agent-list').innerText`), /doc-checker[\s\S]*규정 문서에서 한도를 찾을 때[\s\S]*도구 5개 · 앱/);
+  assert.equal(await fs.readFile(path.join(data, 'agents', 'doc-checker.md'), 'utf8'), '---\nname: doc-checker\ndescription: 규정 문서에서 한도를 찾을 때\ntools: list_files, find_files, search_text, read_document, fake__move_file\n---\n\n당신은 규정 담당자입니다.\n한도를 표로 정리합니다.\n');
+  await js(`[...document.querySelectorAll('#agent-list .tool')].find((r) => r.textContent.includes('doc-checker')).querySelector('button').click()`);
+  await until(`!document.getElementById('agent-form').hidden && document.getElementById('a-name').value === 'doc-checker'`, '에이전트 고치기');
+  assert.equal(await js(`document.querySelector('#a-tools [data-group="read"]').checked`), true);
+  assert.equal(await js(`document.getElementById('a-extra').value`), 'fake__move_file');
+  assert.equal(await js(`document.getElementById('a-all').checked`), false);
+  await type('a-name', 'limit-finder');
+  await js(`document.getElementById('a-model').value = 'qwen-test'`);
+  await click('#agent-save');
+  await until(`document.getElementById('agent-form').hidden`, '고친 에이전트 저장');
+  assert.deepEqual((await fs.readdir(path.join(data, 'agents'))).sort(), ['checker.md', 'limit-finder.md'], '이름을 바꾸면 옛 파일을 지운다');
+  assert.match(await fs.readFile(path.join(data, 'agents', 'limit-finder.md'), 'utf8'), /model: qwen-test/);
+  // 저장할 곳을 "이 프로젝트만"으로 바꾸면 열린 폴더의 .claude/agents 로 옮긴다
+  const openLimit = () => js(`[...document.querySelectorAll('#agent-list .tool')].find((r) => r.textContent.includes('limit-finder')).querySelector('button').click()`);
+  await openLimit();
+  await until(`!document.getElementById('agent-form').hidden && document.getElementById('a-scope').value === 'app'`, '옮길 에이전트');
+  assert.match(await js(`document.getElementById('a-scope').textContent`), /이 프로젝트만 \(총무팀 문서/);
+  await js(`document.getElementById('a-scope').value = 'folder'`);
+  await click('#agent-save');
+  await until(`document.getElementById('agent-form').hidden`, '프로젝트로 옮기기');
+  assert.deepEqual(await fs.readdir(path.join(data, 'agents')), ['checker.md']);
+  assert.deepEqual(await fs.readdir(path.join(work, '.claude', 'agents')), ['limit-finder.md']);
+  assert.match(await js(`document.getElementById('agent-list').innerText`), /limit-finder[\s\S]*열린 폴더/);
+  await openLimit();
+  await until(`!document.getElementById('agent-form').hidden && document.getElementById('a-scope').value === 'folder'`, '지울 에이전트');
+  await click('#agent-delete');
+  await click('#agent-delete');
+  await until(`!document.getElementById('agent-list').innerText.includes('limit-finder')`, '에이전트 지우기');
+  assert.deepEqual(await fs.readdir(path.join(work, '.claude', 'agents')), []);
+  await click('#mcp-close');
 
   // 예약 실행: 창에서 만들고, 작업 스케줄러에 등록하고, 지금 실행과 작업 스케줄러 실행(두 번째 실행 → 켜진 앱이 받음)을 해 본다
   if (winTasks.supported()) {
@@ -714,6 +845,7 @@ try {
     await click('#test');
     await until(`document.getElementById('result').textContent.includes('도구 호출도 됩니다')`, 'Claude 연결 시험');
     await shot('2b-Claude연결');
+    await click('#f-autotitle'); // 아래에서 요청 수를 세므로 제목 짓기는 끈다
     await click('#save');
     await until(`!document.getElementById('settings').open`, 'Claude 저장');
     const saved = await fs.readFile(path.join(data, 'settings.json'), 'utf8');

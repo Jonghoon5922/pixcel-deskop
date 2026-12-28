@@ -13,6 +13,7 @@ import { parseHooks, runHooks } from './hooks.js';
 import { modeOf } from './tools.js';
 import { loadInstructions, Memory } from './context.js';
 import { scanSkills, scanAgents, skillBody, slashOf } from './skills.js';
+import { makeTitle } from './title.js';
 import { isDpapi, unprotect } from './secret.js';
 import { Browser } from './browser.js';
 import { compactChat, compactPolicy, cutPoint, tailCost } from './compact.js';
@@ -203,8 +204,10 @@ export class Workspace {
 
   // 하위 에이전트 종류: 앱의 agents 폴더와 열린 폴더의 .claude/agents (Claude Code 개인 스킬을 켰으면 ~/.claude/agents 도)
   agentsFor(folder) {
-    const dirs = [{ dir: this.appAgentsDir(), source: '앱' }];
+    // 이름이 같으면 열린 폴더(프로젝트)의 것을 쓴다
+    const dirs = [];
     if (folder) dirs.push({ dir: path.join(folder, '.claude', 'agents'), source: '폴더' });
+    dirs.push({ dir: this.appAgentsDir(), source: '앱' });
     if (this.settings.claudeSkills) dirs.push({ dir: path.join(os.homedir(), '.claude', 'agents'), source: 'Claude Code' });
     return scanAgents(dirs);
   }
@@ -271,6 +274,26 @@ export class Workspace {
     return { id: crypto.randomUUID(), title: String(text).replace(/\s+/g, ' ').trim().slice(0, 40), created: Date.now(), messages: [], folder: folder || null };
   }
 
+  /**
+   * 첫 답이 끝난 대화에 모델이 제목을 짓게 한다. 사용자가 이름을 붙였거나(named) 이미 지었으면(titled) 하지 않는다.
+   * 연결 설정에서 껐으면(autoTitle: false) 하지 않는다. 바꿨으면 새 제목을, 아니면 '' 를 돌려준다. 실패해도 오류를 던지지 않는다
+   */
+  async autoTitle(chat, { profile, signal } = {}) {
+    if (!profile || profile.autoTitle === false || chat.named || chat.titled) return '';
+    const turns = this.turnIndexes(chat);
+    const answer = chat.messages.findLast((m) => m.role === 'assistant' && m.content);
+    if (turns.length !== 1 || !answer) return '';
+    try {
+      const title = await makeTitle({ client: this.clientFor(profile, await this.decryptKey(profile), 30_000), caps: profile.caps || {}, question: chat.messages[turns[0]].content, answer: answer.content, signal });
+      if (!title || chat.named) return '';
+      chat.title = title;
+      chat.titled = true;
+      return title;
+    } catch {
+      return '';
+    }
+  }
+
   /** 사람이 보낸 질문의 위치들(훅이 넣은 메시지는 뺀다). 화면의 n번째 질문이 메시지 배열의 어디인지 찾는 데 쓴다 */
   turnIndexes(chat) {
     return (chat?.messages || []).flatMap((m, i) => (m.role === 'user' && !m._hook ? [i] : []));
@@ -295,7 +318,10 @@ export class Workspace {
     // 요약이 이 질문이나 그 뒤를 담고 있으면 더는 맞지 않으므로 버린다(필요하면 답하기 전에 다시 요약한다)
     if (chat.compact && chat.compact.upto > idx) delete chat.compact;
     // 사용자가 직접 붙인 이름은 그대로 둔다
-    if (turn === 0 && content && !chat.named) chat.title = content.replace(/\s+/g, ' ').slice(0, 40);
+    if (turn === 0 && content && !chat.named) {
+      chat.title = content.replace(/\s+/g, ' ').slice(0, 40);
+      delete chat.titled;
+    }
     chat.lastError = undefined;
     return removed.flatMap((m) => m._attachments || []);
   }

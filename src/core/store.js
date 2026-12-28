@@ -113,11 +113,13 @@ export class Store {
    * 지난 대화를 찾는다. 모든 낱말이 든 대화를 최근 순으로 돌려준다:
    * [{ id, title, updated, folder, role, snippet, hits, at }] (history.js 의 matchChat)
    */
-  search(query, limit = 50) {
+  search(query, limit = 50, { folder } = {}) {
     const terms = searchTerms(query);
     if (!terms.length) return [];
     const out = [];
+    const only = folder ? sameFolder(folder) : null; // 폴더를 주면 그 폴더(프로젝트)의 대화에서만 찾는다
     for (const c of this.list()) {
+      if (only && !only(c.folder)) continue;
       let mtime;
       try {
         mtime = fs.statSync(this.file(c.id)).mtimeMs;
@@ -164,15 +166,24 @@ export class Store {
    * 대화 이름을 바꾼다. 빈 이름은 받지 않는다. 다른 프로그램이 답하는 중이면 lock 이 오류를 던진다.
    * chat 을 주면(이 프로그램이 들고 있는 대화) 그 객체를 고친다.
    */
-  rename(id, title, { chat, app = 'pixel-desktop', locked = false } = {}) {
+  rename(id, title, opts) {
     const name = String(title ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
     if (!name) throw new Error('대화 이름을 입력해 주세요.');
+    return this.patch(id, { title: name, named: true }, opts);
+  }
+
+  /** 대화를 목록 위에 고정하거나 푼다 */
+  pin(id, on, opts) {
+    return this.patch(id, { pinned: on ? true : undefined }, opts);
+  }
+
+  /** 대화의 겉 정보(이름, 고정)만 고친다. 마지막으로 쓴 시각은 그대로 둔다 */
+  patch(id, fields, { chat, app = 'pixel-desktop', locked = false } = {}) {
     const release = locked ? () => {} : this.lock(id, app);
     try {
       const c = chat || this.load(id);
       if (!c) throw new Error('대화를 찾을 수 없습니다.');
-      c.title = name;
-      c.named = true;
+      Object.assign(c, fields);
       this.save(c, { touch: false });
       return c;
     } finally {
@@ -198,4 +209,14 @@ function alive(pid) {
   }
 }
 
-const summary = ({ id, title, updated, folder }) => ({ id, title, updated, folder });
+const summary = ({ id, title, updated, folder, pinned }) => ({ id, title, updated, folder, ...(pinned ? { pinned: true } : {}) });
+
+/** 같은 폴더인지(Windows 는 대소문자와 구분자를 가리지 않는다) */
+function sameFolder(folder) {
+  const norm = (p) => {
+    const r = path.resolve(String(p)).replace(/[\\/]+$/, '');
+    return process.platform === 'win32' ? r.toLowerCase() : r;
+  };
+  const want = norm(folder);
+  return (other) => Boolean(other) && norm(other) === want;
+}

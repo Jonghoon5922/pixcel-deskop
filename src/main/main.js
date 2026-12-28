@@ -13,6 +13,7 @@ import { loadInstructions, MemoryError, INSTRUCTION_FILES } from '../core/contex
 import { Workspace } from '../core/workspace.js';
 import { inside, MAX_FILES } from '../core/attach.js';
 import { exportName, toMarkdown } from '../core/history.js';
+import { AGENT_TOOL_GROUPS, removeAgent, saveAgent, scanAgents } from '../core/skills.js';
 import { shimText, userPath } from '../core/userpath.js';
 import { describe as describeSchedule, nextRun, normalizeSchedule, ScheduleError, taskXml } from '../core/schedule.js';
 import * as winTasks from '../core/winTasks.js';
@@ -245,6 +246,8 @@ async function skillState() {
     claude: Boolean(store.settings.claudeSkills),
     skills: (await skillsFor(folder)).map(({ dir, ...x }) => ({ ...x, path: dir })),
     agents: (await agentsFor(folder)).map(({ prompt, ...x }) => x),
+    toolGroups: AGENT_TOOL_GROUPS,
+    models: store.settings.profiles.map((p) => p.name),
   };
 }
 
@@ -285,7 +288,7 @@ function state() {
     activeProfile: store.settings.activeProfile,
     lastFolder: store.settings.lastFolder && fs.existsSync(store.settings.lastFolder) ? store.settings.lastFolder : null,
     chats: store.list(),
-    chatGroup: store.settings.chatGroup === 'folder' ? 'folder' : 'date',
+    chatGroup: store.settings.chatGroup === 'date' ? 'date' : 'folder', // 고른 적이 없으면 프로젝트(폴더)별
     foldedGroups: store.settings.foldedGroups || [],
     running: [...running.keys()],
     mcpReady: mcpState().filter((m) => m.status === 'ready').length,
@@ -315,6 +318,18 @@ async function runChat(chat, profile, isNew, { approve } = {}) {
   store.save(chat);
   emit(end);
   return end;
+}
+
+/** 첫 답이 끝났으면 모델에게 제목을 받는다. 답은 이미 화면에 나갔으므로 기다리게 하지 않는다 */
+async function titleAfter(chat, profile, end) {
+  if (end?.status !== 'done') return;
+  const title = await ws.autoTitle(chat, { profile });
+  if (!title || chats.get(chat.id) !== chat) return;
+  try {
+    // 그 사이 다음 질문에 답하기 시작했으면 그 답과 함께 저장된다
+    if (!running.has(chat.id)) store.patch(chat.id, {}, { chat });
+  } catch { /* CLI 가 이어 쓰는 중이면 제목은 다음에 저장된다 */ }
+  send('agent', { chat: chat.id, type: 'title', title });
 }
 
 // ---------- 예약 실행 ----------
@@ -529,6 +544,7 @@ function registerIpc() {
       keyEnc,
       caps: draft.caps || null,
       autoCompact: draft.autoCompact !== false,
+      autoTitle: draft.autoTitle !== false,
       compactAt: compactAtOf(draft.compactAt),
     };
     const list = store.settings.profiles.filter((p) => p.id !== id);
@@ -590,6 +606,21 @@ function registerIpc() {
     return state();
   });
 
+  handle('pin-chat', ({ id, on }) => {
+    const live = running.has(id);
+    chats.set(id, store.pin(id, Boolean(on), live ? { chat: chats.get(id), locked: true } : {}));
+    return state();
+  });
+
+  // 목록의 프로젝트(폴더)에서 새 대화를 시작한다. 이미 대화에 쓰인 폴더만 받는다
+  handle('use-folder', (folder) => {
+    const known = store.list().some((c) => c.folder === folder);
+    if (!known || !fs.existsSync(folder)) throw new Error('폴더를 찾을 수 없습니다. 폴더 열기로 다시 골라 주세요.');
+    store.settings.lastFolder = folder;
+    store.saveSettings();
+    return state();
+  });
+
   handle('delete-chat', (id) => {
     running.get(id)?.abort();
     ws.dropAttachments(ws.chatAttachments(chats.get(id) || store.load(id)));
@@ -599,7 +630,7 @@ function registerIpc() {
     return state();
   });
 
-  handle('send', ({ id, text, useFolder, files = [] }) => {
+  handle('send', ({ id, text, useFolder, keepFolder, files = [] }) => {
     const content = String(text || '').trim();
     // 첨부는 화면이 준 ID 로 이 프로그램이 받아 둔 기록만 쓴다(경로를 화면에서 받지 않는다)
     const attachments = (Array.isArray(files) ? files : []).map((f) => staged.get(f)).filter(Boolean);
@@ -612,14 +643,15 @@ function registerIpc() {
     const release = store.lock(chat.id, 'pixel-desktop'); // CLI 가 같은 대화에 답하는 중이면 여기서 멈춘다
     chats.set(chat.id, chat);
     // 폴더 경로는 화면이 보낸 값이 아니라 선택 창에서 고른 값만 쓴다
-    chat.folder = useFolder ? state().lastFolder : null;
+    // 미리 적어 둔 질문은 대화의 폴더를 그대로 둔다(그사이 다른 폴더를 열었을 수 있다)
+    if (!(keepFolder && id)) chat.folder = useFolder ? state().lastFolder : null;
     const prompt = { role: 'user', content, _ts: Date.now() };
     if (attachments.length) prompt._attachments = attachments;
     for (const a of attachments) staged.delete(a.id);
     chat.messages.push(prompt);
     chat.lastError = undefined;
     store.save(chat);
-    runChat(chat, profile, isNew).finally(release);
+    runChat(chat, profile, isNew).finally(release).then((end) => titleAfter(chat, profile, end));
     return { id: chat.id, title: chat.title, folder: chat.folder };
   });
 
@@ -641,14 +673,19 @@ function registerIpc() {
     }
     store.save(chat);
     ws.dropAttachments(dropped);
-    runChat(chat, profile, false).finally(release);
+    runChat(chat, profile, false).finally(release).then((end) => titleAfter(chat, profile, end));
     return { ...chat, running: true, approvals: [] };
   });
 
   handle('stop', (id) => running.get(id)?.abort());
 
   // 지난 대화 찾기(제목, 질문, 답, 첨부 이름)
-  handle('search-chats', (query) => store.search(String(query || '').slice(0, 200)));
+  // here 면 지금 연 폴더(프로젝트)의 대화에서만 찾는다
+  handle('search-chats', (arg) => {
+    const { q, here } = typeof arg === 'string' ? { q: arg } : arg || {};
+    const folder = here ? state().lastFolder : null;
+    return store.search(String(q || '').slice(0, 200), 50, folder ? { folder } : {});
+  });
 
   // 대화를 Markdown 파일로 내보낸다. 저장할 곳은 저장 창에서 고른다(시험에서는 PIXEL_SAVE_AS 로 정한다)
   handle('export-chat', async (id) => {
@@ -839,6 +876,34 @@ function registerIpc() {
     fs.mkdirSync(dir, { recursive: true });
     const err = await shell.openPath(dir);
     if (err) throw new Error(err);
+  });
+
+  // 창에서 만든 하위 에이전트는 앱의 에이전트 폴더(모든 대화)나 지금 연 폴더의 .claude/agents(그 프로젝트만)에 둔다.
+  // 폴더 경로는 화면이 보낸 값이 아니라 지금 고른 폴더만 쓴다
+  const agentDir = (scope) => {
+    if (scope !== 'folder') return { dir: appAgentsDir(), source: '앱' };
+    const folder = state().lastFolder;
+    if (!folder) throw new Error('열린 폴더가 없습니다. 폴더를 연 뒤에 프로젝트 에이전트를 만드세요.');
+    return { dir: path.join(folder, '.claude', 'agents'), source: '폴더' };
+  };
+  const findAgent = async (name, scope) => (await scanAgents([agentDir(scope)])).find((a) => a.name === name);
+  handle('agent-read', async ({ name, scope } = {}) => {
+    const a = await findAgent(String(name), scope);
+    if (!a) throw new Error('에이전트를 찾을 수 없습니다.');
+    return { name: a.name, description: a.description, tools: a.tools, model: a.model || '', prompt: a.prompt, scope: scope === 'folder' ? 'folder' : 'app' };
+  });
+  handle('agent-save', async ({ def, was, wasScope, scope } = {}) => {
+    const old = was ? await findAgent(String(was), wasScope) : null;
+    if (was && !old) throw new Error('고칠 에이전트를 찾을 수 없습니다.');
+    const { dir } = agentDir(scope);
+    const moved = old && path.resolve(path.dirname(old.file)) !== path.resolve(dir);
+    await saveAgent(dir, def || {}, moved ? '' : old?.file);
+    if (moved) await fs.promises.rm(old.file, { force: true }); // 저장할 곳을 바꿨으면 옛 파일을 지운다
+    return skillState();
+  });
+  handle('agent-delete', async ({ name, scope } = {}) => {
+    await removeAgent(agentDir(scope).dir, String(name));
+    return skillState();
   });
 
   handle('instructions-save', async (text) => {

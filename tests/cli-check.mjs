@@ -236,6 +236,11 @@ try {
   r = await run(['export', found[0].id.slice(0, 8)]);
   assert.equal(r.code, 0, r.stderr);
   assert.match(r.stdout, /^# .+\n[\s\S]*## 질문 \d+\n\n기록 몇 개야/);
+  // --here 는 지금 폴더(프로젝트)의 대화만 찾는다
+  r = await run(['search', '기록', '--here', '--json']);
+  assert.ok(JSON.parse(r.stdout).length >= 1 && JSON.parse(r.stdout).every((h) => h.folder));
+  r = await run(['search', '기록', '--here', '--cwd', os.tmpdir()]);
+  assert.match(r.stdout, /이 폴더에 없습니다/);
   r = await run(['export', found[0].id.slice(0, 8), '내보내기.md']);
   assert.match(await fs.readFile(path.join(work, '내보내기.md'), 'utf8'), /기록 몇 개야/);
   r = await run(['export', 'ffffffff']);

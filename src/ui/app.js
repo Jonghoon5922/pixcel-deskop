@@ -411,6 +411,17 @@ function chatRow(c) {
   const open = el('button', 'open', c.title);
   open.title = c.title;
   open.onclick = () => openChat(c.id);
+  const pin = el('button', 'pin', c.pinned ? '해제' : '고정');
+  pin.title = c.pinned ? '고정을 풉니다' : '목록 맨 위에 고정합니다';
+  pin.setAttribute('aria-label', `${c.title} ${c.pinned ? '고정 해제' : '고정'}`);
+  pin.onclick = async () => {
+    try {
+      state = await ask('pinChat', { id: c.id, on: !c.pinned });
+    } catch (e) {
+      say(e.message, 'stuck', 6000);
+    }
+    renderChrome();
+  };
   const ren = el('button', 'ren', '이름');
   ren.title = '이 대화의 이름을 바꿉니다';
   ren.setAttribute('aria-label', `${c.title} 이름 바꾸기`);
@@ -426,10 +437,11 @@ function chatRow(c) {
     }
     state = await ask('deleteChat', c.id);
     busy.delete(c.id);
+    queued.delete(c.id);
     if (chat?.id === c.id) newChat();
     else renderChrome();
   };
-  row.append(open, ren, del);
+  row.append(open, pin, ren, del);
   return row;
 }
 
@@ -477,10 +489,17 @@ const NO_FOLDER = '';
 function renderChats(nav) {
   const byFolder = state.chatGroup === 'folder';
   for (const b of $('chat-sort').querySelectorAll('button')) b.setAttribute('aria-pressed', String((b.dataset.g === 'folder') === byFolder));
+  // 고정한 대화는 어느 보기에서든 맨 위에 둔다
+  const pinned = state.chats.filter((c) => c.pinned);
+  const rest = state.chats.filter((c) => !c.pinned);
+  if (pinned.length) {
+    nav.append(el('h3', 'pinned', '고정'));
+    for (const c of pinned) nav.append(chatRow(c));
+  }
   if (!byFolder) {
     let group = '';
     const today = new Date().setHours(0, 0, 0, 0);
-    for (const c of state.chats) {
+    for (const c of rest) {
       const name = c.updated >= today ? '오늘' : c.updated >= today - 6 * 864e5 ? '지난 7일' : '이전';
       if (name !== group) nav.append(el('h3', '', (group = name)));
       nav.append(chatRow(c));
@@ -488,7 +507,7 @@ function renderChats(nav) {
     return;
   }
   const groups = new Map();
-  for (const c of state.chats) {
+  for (const c of rest) {
     const key = c.folder || NO_FOLDER;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(c);
@@ -500,6 +519,7 @@ function renderChats(nav) {
     const list = groups.get(key);
     const shut = folded.has(key);
     const live = list.filter((c) => busy.has(c.id)).length;
+    const line = el('div', 'group-line');
     const head = el('button', `group${shut ? ' shut' : ''}`);
     head.append(el('span', 'name', key ? baseName(key) : '폴더 없이 나눈 대화'), el('span', 'n', live && shut ? `${list.length} · 일하는 중 ${live}` : String(list.length)));
     head.title = key || '폴더를 열지 않고 나눈 대화';
@@ -508,7 +528,21 @@ function renderChats(nav) {
       state = await ask('foldGroup', { key, folded: !shut });
       renderChrome();
     };
-    nav.append(head);
+    // 이 프로젝트(폴더)에서 바로 새 대화를 시작한다
+    const add = el('button', 'group-new', '＋');
+    add.title = key ? `${baseName(key)}에서 새 대화` : '폴더 없이 새 대화';
+    add.setAttribute('aria-label', add.title);
+    add.onclick = async () => {
+      try {
+        if (key) state = await ask('useFolder', key);
+        useFolder = Boolean(key);
+        newChat();
+      } catch (e) {
+        say(e.message, 'stuck', 6000);
+      }
+    };
+    line.append(head, add);
+    nav.append(line);
     if (!shut) for (const c of list) nav.append(chatRow(c));
   }
 }
@@ -550,8 +584,34 @@ function marked_(text, terms) {
   return frag;
 }
 
+/** 찾는 범위: 폴더(프로젝트)를 열어 두었으면 그 프로젝트의 대화에서 먼저 찾는다 */
+let findAll = false;
+const findHere = () => Boolean(folder()) && !findAll;
+function findScope() {
+  const box = el('div', 'seg find-scope');
+  box.setAttribute('role', 'group');
+  box.setAttribute('aria-label', '찾는 범위');
+  for (const [all, text] of [[false, '이 프로젝트'], [true, '전체']]) {
+    const b = el('button', '', text);
+    b.type = 'button';
+    b.dataset.scope = all ? 'all' : 'here';
+    b.setAttribute('aria-pressed', String(findAll === all));
+    if (!all) b.title = folder();
+    b.onclick = () => {
+      findAll = all;
+      runFind();
+    };
+    box.append(b);
+  }
+  return box;
+}
+
 function renderFound(nav) {
-  if (!finding.hits.length) return nav.append(el('p', 'empty-list', `"${finding.q}"이(가) 들어 있는 대화가 없습니다.`));
+  if (folder()) nav.append(findScope());
+  if (!finding.hits.length) {
+    nav.append(el('p', 'empty-list', `"${finding.q}"이(가) 들어 있는 대화가 ${finding.here ? '이 프로젝트에 ' : ''}없습니다.`));
+    return;
+  }
   nav.append(el('h3', '', `찾은 대화 ${finding.hits.length}개`));
   for (const h of finding.hits) {
     const row = el('button', `found-row${h.id === chat?.id ? ' on' : ''}`);
@@ -561,7 +621,9 @@ function renderFound(nav) {
     const snip = el('span');
     if (h.role !== 'title') snip.append(marked_(h.snippet, finding.terms));
     const when = new Date(h.updated).toLocaleDateString('ko', { month: 'short', day: 'numeric' });
-    row.append(title, snip, el('small', '', `${when}${h.hits ? ` · ${h.hits}곳` : ''}`));
+    // 전체에서 찾을 때는 어느 프로젝트의 대화인지도 보인다
+    const where = !finding.here && h.folder ? ` · ${baseName(h.folder)}` : '';
+    row.append(title, snip, el('small', '', `${when}${h.hits ? ` · ${h.hits}곳` : ''}${where}`));
     row.onclick = () => openFound(h);
     nav.append(row);
   }
@@ -576,9 +638,10 @@ async function runFind() {
     unmark();
     return renderChrome();
   }
-  const hits = await ask('searchChats', q).catch(() => []);
+  const here = findHere();
+  const hits = await ask('searchChats', { q, here }).catch(() => []);
   if ($('chat-search').value.trim() !== q) return; // 그사이 더 적었다
-  finding = { q, hits, terms };
+  finding = { q, hits, terms, here };
   renderChrome();
 }
 $('chat-search').oninput = () => {
@@ -707,8 +770,16 @@ function renderChrome() {
   $('export').hidden = !chat?.id;
   $('compact').disabled = isBusy();
   document.body.classList.toggle('busy-chat', isBusy()); // 답하는 동안은 질문 고치기를 숨긴다
-  $('submit').textContent = isBusy() ? '멈추기' : '보내기';
-  $('submit').classList.toggle('primary', !isBusy());
+  syncSubmit();
+  renderQueued();
+}
+
+/** 보내기 단추의 글: 답하는 동안 적은 것이 있으면 "다음에 보내기", 없으면 "멈추기" */
+function syncSubmit() {
+  const typed = Boolean($('input').value.trim() || pending.length);
+  $('submit').textContent = isBusy() ? (typed ? '다음에 보내기' : '멈추기') : '보내기';
+  $('submit').title = isBusy() && typed ? '지금 답이 끝나면 이어서 보냅니다' : '';
+  $('submit').classList.toggle('primary', !isBusy() || typed);
 }
 
 function renderLog() {
@@ -767,6 +838,7 @@ async function openChat(id) {
   if (c.running) busy.add(id);
   renderLog();
   renderChrome();
+  if (queued.has(id) && !isBusy()) restoreQueued(id);
   for (const a of c.approvals || []) addApproval(a);
   if (c.approvals?.length) say('승인을 기다리고 있습니다', 'bell');
   else if (isBusy()) say('답변을 작성하고 있습니다', 'type');
@@ -792,18 +864,34 @@ function fit() {
 
 let sending = false;
 async function submit() {
-  if (isBusy()) return ask('stop', chat.id);
   const text = input.value.trim();
+  if (isBusy()) {
+    // 답하는 동안 적은 질문은 맡아 두었다가 답이 끝나면 보낸다. 적은 것이 없으면 멈춘다
+    if (!text && !pending.length) return ask('stop', chat.id);
+    if (queued.has(chat.id)) return say('미리 적어 둔 질문이 이미 있습니다. 취소한 뒤에 다시 적어 주세요', 'stuck', 5000);
+    queued.set(chat.id, { text, files: pending });
+    pending = [];
+    renderAttached();
+    input.value = '';
+    fit();
+    $('slash').hidden = true;
+    return renderChrome();
+  }
   if ((!text && !pending.length) || sending) return;
   $('slash').hidden = true;
   if (!active()) return openSettings();
+  await deliver(chat, text, pending, true);
+}
+
+/** 질문을 보낸다. fromInput 이면 입력 칸에서 보낸 것(끝나면 칸을 비운다), 아니면 미리 적어 둔 질문이다 */
+async function deliver(here, text, files, fromInput) {
   sending = true;
-  const here = chat;
   try {
-    const files = pending;
-    const r = await ask('send', { id: here?.id, text, useFolder: Boolean(folder()), files: files.map((a) => a.id) });
-    pending = [];
-    renderAttached();
+    const r = await ask('send', { id: here?.id, text, useFolder: Boolean(folder()), keepFolder: !fromInput, files: files.map((a) => a.id) });
+    if (fromInput) {
+      pending = [];
+      renderAttached();
+    }
     busy.add(r.id);
     // 보내는 사이에 다른 대화로 옮겼으면 화면은 그대로 둔다
     if (chat === here) {
@@ -816,18 +904,89 @@ async function submit() {
       turnStart = Date.now();
       markRetry();
       addUser(text, null, files, r.id);
-      input.value = '';
-      fit();
+      if (fromInput) {
+        input.value = '';
+        fit();
+      }
       say('답변을 생각하고 있습니다', 'type');
     }
     state = await ask('state');
+    return true;
   } catch (e) {
-    addProblem(e.message);
-    say('보내지 못했습니다', 'stuck', 5000);
+    if (chat === here) {
+      addProblem(e.message);
+      say('보내지 못했습니다', 'stuck', 5000);
+    }
+    return false;
   } finally {
     sending = false;
     renderChrome();
   }
+}
+
+// ---------- 다음 질문 미리 적기 ----------
+// 답하는 동안 보낸 질문은 대화마다 하나씩 맡아 둔다. 답이 잘 끝나면 이어서 보내고, 멈췄거나 문제가 생겼으면 입력 칸에 돌려놓는다
+
+const queued = new Map(); // 대화 ID → { text, files }
+
+function renderQueued() {
+  const box = $('queued');
+  const q = chat?.id ? queued.get(chat.id) : null;
+  box.hidden = !q;
+  box.replaceChildren();
+  if (!q) return;
+  const what = q.text || q.files.map((a) => a.name).join(', ');
+  const text = el('span', 'what', what.length > 80 ? `${what.slice(0, 80)}…` : what);
+  text.title = what;
+  const cancel = el('button', 'quiet', '취소');
+  cancel.type = 'button';
+  cancel.title = '보내지 않고 입력 칸에 돌려놓습니다';
+  cancel.onclick = () => restoreQueued(chat.id);
+  box.append(el('b', '', isBusy() ? '답이 끝나면 보냅니다' : '미리 적은 질문'), text, cancel);
+}
+
+/** 맡아 둔 질문을 입력 칸에 돌려놓는다(칸에 적던 글이 있으면 그 앞에 붙인다) */
+function restoreQueued(id) {
+  const q = queued.get(id);
+  if (!q || chat?.id !== id) return;
+  queued.delete(id);
+  input.value = [q.text, input.value].filter(Boolean).join('\n');
+  pending = [...q.files, ...pending];
+  renderAttached();
+  fit();
+  renderChrome();
+  input.focus();
+}
+
+/** 답이 끝난 대화에 맡아 둔 질문이 있으면 처리한다 */
+async function afterEnd(e) {
+  const q = queued.get(e.chat);
+  if (!q) return;
+  const here = chat?.id === e.chat;
+  if (e.status !== 'done') {
+    // 다른 대화를 보고 있으면 맡아 두었다가 그 대화를 열 때 돌려놓는다
+    if (here) {
+      restoreQueued(e.chat);
+      say('답이 끝나지 않아, 미리 적은 질문을 입력 칸에 돌려놓았습니다', 'stuck', 6000);
+    }
+    return;
+  }
+  queued.delete(e.chat);
+  if (here) {
+    if (!(await deliver(chat, q.text, q.files, false))) {
+      queued.set(e.chat, q);
+      restoreQueued(e.chat);
+    }
+    return;
+  }
+  try {
+    await ask('send', { id: e.chat, text: q.text, keepFolder: true, files: q.files.map((a) => a.id) });
+    busy.add(e.chat);
+    state = await ask('state');
+  } catch {
+    queued.set(e.chat, q);
+  }
+  renderChrome();
 }
 
 let frame = 0;
@@ -847,12 +1006,21 @@ function paintLive() {
 }
 
 window.pixel.onAgent(async (e) => {
+  if (e.type === 'title') {
+    // 모델이 지은 제목을 목록에 반영한다
+    state = await ask('state');
+    if (chat?.id === e.chat) chat.title = e.title;
+    return renderChrome();
+  }
   if (e.type === 'end') {
     busy.delete(e.chat);
     state = await ask('state');
   }
   if (e.chat !== chat?.id) {
-    if (e.type === 'end') renderChrome();
+    if (e.type === 'end') {
+      renderChrome();
+      afterEnd(e);
+    }
     return;
   }
   if (e.type === 'delta') {
@@ -920,6 +1088,7 @@ window.pixel.onAgent(async (e) => {
     else say('다 했습니다', 'flag', 4000);
     renderChrome();
     markRetry();
+    afterEnd(e);
   }
 });
 
@@ -931,6 +1100,7 @@ $('composer').onsubmit = (e) => { e.preventDefault(); submit(); };
 let pending = [];
 function renderAttached() {
   const box = $('attached');
+  syncSubmit();
   box.hidden = !pending.length;
   box.replaceChildren(...pending.map((a) => attachChip(a, null, () => {
     pending = pending.filter((x) => x !== a);
@@ -1018,6 +1188,7 @@ function pickSlash(name) {
 input.oninput = () => {
   fit();
   showSlash();
+  syncSubmit();
 };
 input.onkeydown = (e) => {
   if (e.key === 'Tab' && !$('slash').hidden) {
@@ -1032,7 +1203,8 @@ input.onkeydown = (e) => {
   // 한글을 조합하는 중의 Enter 는 글자를 확정하는 키다
   if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
   e.preventDefault();
-  if (!isBusy()) submit();
+  // 답하는 동안의 Enter 는 적은 것이 있을 때만 받는다(맡아 두었다가 답이 끝나면 보낸다). 빈 칸의 Enter 로 답을 멈추지는 않는다
+  if (!isBusy() || input.value.trim() || pending.length) submit();
 };
 $('new-chat').onclick = newChat;
 $('folder').onclick = pickFolder;
@@ -1066,7 +1238,7 @@ const dlg = $('settings');
 let editing = null; // 고치는 중인 등록 정보. 새로 만들면 null
 let caps = null; // 지금 입력값으로 시험한 결과
 
-const draft = () => ({ id: editing?.id, kind: $('f-kind').value, baseUrl: $('f-url').value, apiKey: $('f-key').value, model: $('f-model').value.trim(), contextTokens: $('f-ctx').value, name: $('f-name').value, autoCompact: $('f-autocompact').checked, compactAt: $('f-compact-at').value, caps });
+const draft = () => ({ id: editing?.id, kind: $('f-kind').value, baseUrl: $('f-url').value, apiKey: $('f-key').value, model: $('f-model').value.trim(), contextTokens: $('f-ctx').value, name: $('f-name').value, autoCompact: $('f-autocompact').checked, autoTitle: $('f-autotitle').checked, compactAt: $('f-compact-at').value, caps });
 
 function result(text, kind = '') {
   $('result').hidden = !text;
@@ -1105,6 +1277,7 @@ function fill(p) {
   $('f-ctx').value = p?.contextTokens || 32768;
   $('f-name').value = p?.name || '';
   $('f-autocompact').checked = p?.autoCompact !== false;
+  $('f-autotitle').checked = p?.autoTitle !== false;
   $('f-compact-at').value = p?.compactAt || '';
   $('f-compact-at').disabled = !$('f-autocompact').checked;
   $('model-list').replaceChildren();
@@ -1523,7 +1696,98 @@ $('context').onclick = async () => {
 };
 
 const SOURCE_TEXT = { 앱: '앱', 폴더: '열린 폴더', 'Claude Code': 'Claude Code' };
+let agentSt = { toolGroups: [], models: [] };
+let agentWas = ''; // 고치고 있는 에이전트의 이름(새로 만들 때는 빈 값)
+let agentWasScope = 'app';
+
+function agentResult(text, kind = '') {
+  $('agent-result').hidden = !text;
+  $('agent-result').className = `result ${kind}`;
+  $('agent-result').textContent = text;
+}
+
+/** 에이전트 양식을 연다. def 가 없으면 새로 만든다 */
+function agentForm(def) {
+  agentWas = def?.name || '';
+  agentWasScope = def?.scope || 'app';
+  // 저장할 곳: 폴더를 열어 두었을 때만 "이 프로젝트만"을 고를 수 있다
+  const scope = $('a-scope');
+  scope.replaceChildren(Object.assign(el('option', '', '모든 대화 (앱)'), { value: 'app' }));
+  if (agentSt.folder) scope.append(Object.assign(el('option', '', `이 프로젝트만 (${baseName(agentSt.folder)}\\.claude\\agents)`), { value: 'folder' }));
+  scope.value = agentWasScope;
+  $('agent-form').hidden = false;
+  $('agent-form-title').textContent = def ? `에이전트 고치기: ${def.name}` : '새 에이전트';
+  $('a-name').value = def?.name || '';
+  $('a-desc').value = def?.description || '';
+  $('a-prompt').value = def?.prompt || '';
+  const has = new Set(def?.tools || []);
+  $('a-all').checked = !def?.tools;
+  const box = $('a-tools');
+  box.replaceChildren();
+  const known = new Set();
+  for (const g of agentSt.toolGroups) {
+    const lab = el('label', 'check');
+    const cb = el('input');
+    cb.type = 'checkbox';
+    cb.dataset.group = g.key;
+    // 묶음의 도구를 모두 가진 경우에만 고른 것으로 본다. 일부만 가진 도구는 아래 칸에 그대로 둔다
+    cb.checked = g.names.every((n) => has.has(n));
+    if (cb.checked) for (const n of g.names) known.add(n);
+    lab.append(cb, el('span', '', g.label));
+    lab.title = g.names.join(', ');
+    box.append(lab);
+  }
+  $('a-extra').value = [...has].filter((n) => !known.has(n)).join(', ');
+  const sel = $('a-model');
+  sel.replaceChildren(Object.assign(el('option', '', '맡긴 대화와 같은 모델'), { value: '' }));
+  for (const m of new Set([...agentSt.models, def?.model].filter(Boolean))) sel.append(Object.assign(el('option', '', m), { value: m }));
+  sel.value = def?.model || '';
+  $('agent-delete').hidden = !def;
+  $('a-tool-box').hidden = $('a-all').checked;
+  agentResult('');
+  $(def ? 'a-desc' : 'a-name').focus();
+}
+$('a-all').onchange = () => { $('a-tool-box').hidden = $('a-all').checked; };
+$('agent-new').onclick = () => agentForm(null);
+$('agent-cancel').onclick = () => { $('agent-form').hidden = true; };
+$('agent-form').onsubmit = async (e) => {
+  e.preventDefault();
+  const tools = $('a-all').checked
+    ? null
+    : [
+        ...agentSt.toolGroups.filter((g) => $('a-tools').querySelector(`[data-group="${g.key}"]`)?.checked).flatMap((g) => g.names),
+        ...$('a-extra').value.split(/[,\s]+/).filter(Boolean),
+      ];
+  try {
+    const def = { name: $('a-name').value, description: $('a-desc').value, prompt: $('a-prompt').value, tools, model: $('a-model').value };
+    renderAgents(await ask('agentSave', { def, was: agentWas, wasScope: agentWasScope, scope: $('a-scope').value }));
+    $('agent-form').hidden = true;
+    agentResult(`"${def.name.trim().toLowerCase()}" 에이전트를 저장했습니다. 다음 질문부터 픽셀이 맡길 수 있습니다.`);
+  } catch (err) {
+    agentResult(err.message, 'bad');
+  }
+};
+$('agent-delete').onclick = async () => {
+  const b = $('agent-delete');
+  if (!b.classList.contains('sure')) {
+    b.classList.add('sure');
+    b.textContent = '정말 삭제';
+    setTimeout(() => { b.classList.remove('sure'); b.textContent = '삭제'; }, 2500);
+    return;
+  }
+  b.classList.remove('sure');
+  b.textContent = '삭제';
+  try {
+    renderAgents(await ask('agentDelete', { name: agentWas, scope: agentWasScope }));
+    $('agent-form').hidden = true;
+    agentResult(`"${agentWas}" 에이전트를 지웠습니다.`);
+  } catch (err) {
+    agentResult(err.message, 'bad');
+  }
+};
+
 function renderAgents(st) {
+  agentSt = st;
   const box = $('agent-list');
   box.replaceChildren();
   const rows = [{ name: 'general', description: '기본 하위 에이전트. 지금 대화와 같은 도구를 씁니다.', source: '내장' }, ...st.agents];
@@ -1533,6 +1797,19 @@ function renderAgents(st) {
     info.append(el('b', '', x.name), el('span', '', x.description || '(설명 없음)'));
     info.title = [x.file, x.tools ? `도구: ${x.tools.join(', ')}` : '', x.model ? `모델: ${x.model}` : ''].filter(Boolean).join('\n');
     row.append(info, el('small', 'src', [x.model ? `모델 ${x.model}` : '', x.tools ? `도구 ${x.tools.length}개` : '', SOURCE_TEXT[x.source] || x.source].filter(Boolean).join(' · ')));
+    if (x.source === '앱' || x.source === '폴더') {
+      // 앱의 에이전트 폴더와 열린 폴더의 것을 창에서 고친다(Claude Code 개인 폴더의 것은 보기만 한다)
+      const edit = el('button', 'btn', '고치기');
+      edit.type = 'button';
+      edit.onclick = async () => {
+        try {
+          agentForm(await ask('agentRead', { name: x.name, scope: x.source === '폴더' ? 'folder' : 'app' }));
+        } catch (err) {
+          agentResult(err.message, 'bad');
+        }
+      };
+      row.append(edit);
+    }
     box.append(row);
   }
 }
@@ -1570,6 +1847,8 @@ $('skill-open').onclick = () => ask('skillOpen').catch((e) => mcpPreview(e.messa
 $('agent-open').onclick = () => ask('skillOpen', 'agents').catch((e) => mcpPreview(e.message, 'bad'));
 
 $('tools').onclick = async () => {
+  $('agent-form').hidden = true;
+  agentResult('');
   renderBuiltin(await ask('builtinState'));
   renderSkills(await ask('skillState'));
   renderMcp(await ask('mcpState'));

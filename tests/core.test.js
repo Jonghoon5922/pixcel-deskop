@@ -1528,6 +1528,95 @@ test('대화 이름 바꾸기: 목록 순서를 바꾸지 않고, 첫 질문을 
   await fs.rm(lockFile);
 });
 
+// ---------- 고정, 찾기 범위, 제목 짓기, 에이전트 만들기 ----------
+
+test('대화 고정과 찾기 범위: 고정은 목록 순서를 바꾸지 않고, 폴더를 주면 그 폴더의 대화에서만 찾는다', async () => {
+  const { Store } = await import('../src/core/store.js');
+  const dir = path.join(base, 'pin');
+  const store = new Store(dir);
+  const mk = (title, folder) => ({ id: crypto.randomUUID(), title, created: 1, folder, messages: [{ role: 'user', content: '숙박비 한도' }] });
+  const a = mk('가', path.join(base, 'ProjA'));
+  const b = mk('나', path.join(base, 'projB'));
+  const c = mk('다', null);
+  for (const x of [a, b, c]) store.save(x);
+  const before = store.list().map((x) => x.updated).sort();
+  store.pin(a.id, true);
+  assert.deepEqual(store.list().filter((x) => x.pinned).map((x) => x.id), [a.id]);
+  assert.deepEqual(store.list().map((x) => x.updated).sort(), before, '고정해도 마지막으로 쓴 시각은 그대로다');
+  store.pin(a.id, false);
+  assert.ok(!('pinned' in store.load(a.id)) || store.load(a.id).pinned === undefined);
+  assert.equal(store.search('숙박비').length, 3);
+  const here = store.search('숙박비', 50, { folder: `${path.join(base, process.platform === 'win32' ? 'proja' : 'ProjA')}${path.sep}` });
+  assert.deepEqual(here.map((h) => h.id), [a.id], '그 폴더의 대화만(Windows 는 대소문자를 가리지 않는다)');
+});
+
+test('제목 짓기: 첫 답 뒤에 한 번만 짓고, 직접 붙인 이름과 꺼 둔 연결에서는 짓지 않으며, 쓸 수 없는 글은 버린다', async () => {
+  const { Workspace } = await import('../src/core/workspace.js');
+  const { cleanTitle } = await import('../src/core/title.js');
+  assert.equal(cleanTitle('**"출장비 한도 문의"**.'), '출장비 한도 문의');
+  assert.equal(cleanTitle('제목: 숙박비 규정\n이렇게 지었습니다'), '숙박비 규정');
+  assert.equal(cleanTitle('<think>뭘로 하지</think>\n\n- 회의록 요약'), '회의록 요약');
+  assert.equal(cleanTitle(''), '');
+  assert.equal(cleanTitle('가'.repeat(80)), '', '너무 긴 글은 제목이 아니다');
+  let reply = '「숙박비 한도 확인」';
+  await withLlm(() => ({ text: reply }), async (s) => {
+    const ws = new Workspace({ dir: path.join(base, 'ws-title'), app: 'pixel-cli' });
+    const profile = { id: 'p', name: 't', baseUrl: s.url, model: 'qwen-test', contextTokens: 32768, caps: { ...CAPS, tools: false } };
+    const mk = () => ({ id: crypto.randomUUID(), title: '국내 숙박비 한도가 얼마야?', messages: [{ role: 'user', content: '국내 숙박비 한도가 얼마야?' }, { role: 'assistant', content: '1박 12만 원입니다.' }] });
+    const chat = mk();
+    assert.equal(await ws.autoTitle(chat, { profile }), '숙박비 한도 확인');
+    assert.equal(chat.title, '숙박비 한도 확인');
+    const sent = s.requests.at(-1).body.messages;
+    assert.match(sent[0].content, /대화 제목을 짓는 도우미/);
+    assert.match(sent[1].content, /국내 숙박비 한도가 얼마야\?[\s\S]*1박 12만 원입니다/);
+    const n = s.requests.length;
+    assert.equal(await ws.autoTitle(chat, { profile }), '', '이미 지은 대화는 다시 짓지 않는다');
+    assert.equal(await ws.autoTitle({ ...mk(), named: true }, { profile }), '', '직접 붙인 이름은 그대로 둔다');
+    assert.equal(await ws.autoTitle(mk(), { profile: { ...profile, autoTitle: false } }), '', '연결에서 껐으면 짓지 않는다');
+    const two = mk();
+    two.messages.push({ role: 'user', content: '해외는?' }, { role: 'assistant', content: '120 USD' });
+    assert.equal(await ws.autoTitle(two, { profile }), '', '첫 답 뒤에만 짓는다');
+    assert.equal(s.requests.length, n, '짓지 않을 때는 모델을 부르지 않는다');
+    reply = '';
+    const kept = mk();
+    assert.equal(await ws.autoTitle(kept, { profile }), '');
+    assert.equal(kept.title, '국내 숙박비 한도가 얼마야?', '쓸 수 없는 답이면 원래 제목을 둔다');
+    // 첫 질문을 고치면 다시 지을 수 있다
+    ws.rewind(chat, 0, '고친 질문');
+    assert.equal(chat.title, '고친 질문');
+    assert.equal(chat.titled, undefined);
+    await ws.close?.();
+  });
+  await assert.doesNotReject(new Workspace({ dir: path.join(base, 'ws-title2'), app: 'pixel-cli' }).autoTitle({ id: 'x', title: '가', messages: [{ role: 'user', content: '가' }, { role: 'assistant', content: '나' }] }, { profile: { baseUrl: 'http://127.0.0.1:9/v1', model: 'm' } }), '서버에 닿지 못해도 오류를 던지지 않는다');
+});
+
+test('에이전트 만들기: Claude Code 형식의 파일로 저장하고, 이름·설명·역할·도구를 확인하며, 고치기와 지우기를 한다', async () => {
+  const { agentText, saveAgent, removeAgent, scanAgents } = await import('../src/core/skills.js');
+  const dir = path.join(base, 'agents-made');
+  const def = { name: ' Doc-Checker ', description: '  규정 문서에서\n한도를 찾을 때: 쓴다 ', tools: ['read_document', 'search_text', 'read_document', '나쁜 이름'], model: '5090', prompt: '당신은 규정 담당자입니다.\r\n표로 정리합니다.' };
+  assert.equal(agentText(def).text, '---\nname: doc-checker\ndescription: 규정 문서에서 한도를 찾을 때: 쓴다\ntools: read_document, search_text\nmodel: 5090\n---\n\n당신은 규정 담당자입니다.\n표로 정리합니다.\n');
+  assert.throws(() => agentText({ ...def, name: '문서 검토' }), /영문 소문자/);
+  assert.throws(() => agentText({ ...def, name: 'general' }), /기본 하위 에이전트/);
+  assert.throws(() => agentText({ ...def, description: ' ' }), /설명을 적어/);
+  assert.throws(() => agentText({ ...def, prompt: '' }), /역할을 적어/);
+  assert.throws(() => agentText({ ...def, tools: [] }), /하나 이상/);
+  assert.ok(!agentText({ ...def, tools: null, model: 'inherit' }).text.includes('tools:'));
+  assert.ok(!agentText({ ...def, tools: null, model: 'inherit' }).text.includes('model:'));
+  const file = await saveAgent(dir, def);
+  let [a] = await scanAgents([{ dir, source: '앱' }]);
+  assert.deepEqual({ name: a.name, description: a.description, tools: a.tools, model: a.model, prompt: a.prompt }, { name: 'doc-checker', description: '규정 문서에서 한도를 찾을 때: 쓴다', tools: ['read_document', 'search_text'], model: '5090', prompt: '당신은 규정 담당자입니다.\n표로 정리합니다.' });
+  await assert.rejects(saveAgent(dir, def), /이미 있습니다/);
+  // 고치기: 같은 이름이면 덮어쓰고, 이름을 바꾸면 옛 파일을 지운다
+  await saveAgent(dir, { ...def, description: '바꾼 설명' }, file);
+  await saveAgent(dir, { ...def, name: 'limit-finder', tools: null }, file);
+  assert.deepEqual(await fs.readdir(dir), ['limit-finder.md']);
+  [a] = await scanAgents([{ dir, source: '앱' }]);
+  assert.equal(a.tools, null);
+  await assert.rejects(removeAgent(dir, 'doc-checker'), /찾을 수 없습니다/);
+  await removeAgent(dir, 'limit-finder');
+  assert.deepEqual(await fs.readdir(dir), []);
+});
+
 // ---------- 대화 찾기와 내보내기 ----------
 
 test('대화 찾기: 모든 낱말이 든 대화를 최근 순으로 찾고, 도구 결과와 훅 메시지는 보지 않는다', async () => {

@@ -186,3 +186,53 @@ export async function scanAgents(dirs) {
   }
   return out;
 }
+
+/** 창에서 고를 수 있는 도구 묶음. tools 머리말에는 names 를 쉼표로 이어 적는다 */
+export const AGENT_TOOL_GROUPS = [
+  { key: 'read', label: '파일 보기·읽기', names: ['list_files', 'find_files', 'search_text', 'read_document'] },
+  { key: 'write', label: '파일 만들기·고치기', names: ['write_file', 'edit_file'] },
+  { key: 'command', label: '명령 실행', names: ['run_command'] },
+  { key: 'web', label: '웹 페이지 가져오기', names: ['web_fetch'] },
+  { key: 'browser', label: '브라우저 조작', names: ['browser_open', 'browser_read', 'browser_click', 'browser_type', 'browser_back'] },
+  { key: 'skill', label: '스킬 쓰기', names: ['use_skill'] },
+];
+
+const oneLine = (v) => String(v ?? '').replace(/\s+/g, ' ').trim();
+
+/** 에이전트 정의를 확인하고 .md 파일 내용으로 만든다. tools 가 null 이면 맡긴 대화와 같은 도구를 쓴다 */
+export function agentText({ name, description, tools = null, model = '', prompt }) {
+  const n = oneLine(name).toLowerCase();
+  if (!NAME.test(n)) throw new Error('이름은 영문 소문자, 숫자, 하이픈(-)으로 64자까지 씁니다. 예: contract-checker');
+  if (n === 'general') throw new Error('general 은 기본 하위 에이전트의 이름이라 쓸 수 없습니다.');
+  const desc = oneLine(description).replace(/^[>|"'\s]+/, '').slice(0, 1024);
+  if (!desc) throw new Error('언제 이 에이전트에게 맡길지 설명을 적어 주세요.');
+  const body = String(prompt ?? '').replace(/\r\n/g, '\n').trim();
+  if (!body) throw new Error('에이전트의 역할을 적어 주세요.');
+  if (body.length > 20_000) throw new Error('역할은 20,000자까지 적습니다.');
+  const list = tools === null ? null : [...new Set((Array.isArray(tools) ? tools : String(tools).split(/[,\s]+/)).map((t) => String(t).trim()).filter((t) => /^[\w.:-]{1,100}$/.test(t)))];
+  if (list && !list.length) throw new Error('쓸 도구를 하나 이상 고르거나, "맡긴 대화와 같은 도구"를 고르세요.');
+  const m = oneLine(model);
+  const head = [`name: ${n}`, `description: ${desc}`];
+  if (list) head.push(`tools: ${list.join(', ')}`);
+  if (m && m.toLowerCase() !== 'inherit') head.push(`model: ${m.replace(/^[>|"'\s]+/, '')}`);
+  return { name: n, text: `---\n${head.join('\n')}\n---\n\n${body}\n` };
+}
+
+/** dir 에 <이름>.md 로 저장한다. oldFile 은 고치는 에이전트의 원래 파일(이름을 바꾸면 지운다). 다른 에이전트의 파일은 덮어쓰지 않는다 */
+export async function saveAgent(dir, def, oldFile = '') {
+  const { name, text } = agentText(def);
+  const file = path.join(dir, `${name}.md`);
+  const old = oldFile && path.dirname(path.resolve(oldFile)) === path.resolve(dir) ? path.resolve(oldFile) : '';
+  await fs.mkdir(dir, { recursive: true });
+  if (path.resolve(file) !== old && (await fs.stat(file).catch(() => null))) throw new Error(`"${name}" 에이전트가 이미 있습니다. 다른 이름을 쓰세요.`);
+  await fs.writeFile(file, text, 'utf8');
+  if (old && old !== path.resolve(file)) await fs.rm(old, { force: true });
+  return file;
+}
+
+/** dir 에 있는 에이전트를 이름으로 찾아 지운다 */
+export async function removeAgent(dir, name) {
+  const found = (await scanAgents([{ dir, source: '앱' }])).find((a) => a.name === name);
+  if (!found) throw new Error('에이전트를 찾을 수 없습니다.');
+  await fs.rm(found.file, { force: true });
+}

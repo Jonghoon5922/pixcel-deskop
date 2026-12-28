@@ -56,8 +56,8 @@ nav .group:hover { color: var(--ink); }
 .chat:hover { background: color-mix(in srgb, var(--suit-wash) 60%, transparent); }
 .chat.on { background: var(--suit-wash); }
 .chat .open { flex: 1; min-width: 0; border: 0; background: none; text-align: left; padding: 6px 8px; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chat .del, .chat .ren { border: 0; background: none; color: var(--soft); padding: 4px 0; width: 0; overflow: hidden; white-space: nowrap; font-size: 12px; }
-.chat:hover .del, .chat .del:focus-visible, .chat .del.sure, .chat:hover .ren, .chat .ren:focus-visible { width: auto; padding-inline: 6px; }
+.chat .del, .chat .ren, .chat .pin { border: 0; background: none; color: var(--soft); padding: 4px 0; width: 0; overflow: hidden; white-space: nowrap; font-size: 12px; }
+.chat:hover .del, .chat .del:focus-visible, .chat .del.sure, .chat:hover .ren, .chat .ren:focus-visible, .chat:hover .pin, .chat .pin:focus-visible { width: auto; padding-inline: 5px; }
 .chat .del.sure { color: var(--bad); font-weight: 600; }
 .chat .rename { flex: 1; min-width: 0; margin: 2px 4px; padding: 4px 6px; border: 1px solid var(--beanie); border-radius: 2px; background: var(--paper); color: var(--ink); font: inherit; font-size: 14px; }
 .chat.busy .open::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 7px; background: var(--beanie); vertical-align: 2px; }
@@ -280,3 +280,26 @@ label.check code { font-size: 12px; }
 #sched-dlg code.grow { padding: 8px 10px; background: var(--desk); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #sched-list .tool button { flex: none; }
 #sched-dlg .row select, #sched-dlg .row input { height: 40px; box-sizing: border-box; }
+
+/* 대화 목록: 고정, 프로젝트 묶음의 새 대화 */
+nav h3.pinned::before { content: '◆ '; color: var(--beanie); }
+nav .group-line { display: flex; align-items: baseline; }
+nav .group-line .group { flex: 1; min-width: 0; }
+nav .group-new { border: 0; background: none; color: var(--soft); font-size: 14px; padding: 0 8px; margin-top: 12px; }
+nav .group-new:hover, nav .group-new:focus-visible { color: var(--ink); }
+.find-scope { margin: 8px 0 4px; }
+
+/* 답하는 동안 미리 적어 둔 질문 */
+.queued { display: flex; align-items: baseline; gap: 8px; margin-bottom: 8px; padding: 6px 10px; border-left: 3px solid var(--beanie); background: var(--desk); font-size: 13px; }
+.queued[hidden] { display: none; }
+.queued b { flex: none; font-size: 12px; color: var(--soft); }
+.queued .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 에이전트 만들기 */
+.sub-form { margin-top: 12px; padding: 4px 16px 16px; border: 1px solid var(--line); border-radius: 3px; }
+.sub-form[hidden] { display: none; }
+.sub-form h4 { margin: 14px 0 0; font-size: 14px; }
+.tool-picks { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 10px; }
+.tool-picks label.check { flex: none; }
+label.title-check { margin-top: 14px; }
+.sub-form textarea { display: block; width: 100%; box-sizing: border-box; resize: vertical; padding: 8px 10px; background: var(--desk); border: 1px solid var(--line); border-radius: 2px; font: 14px/1.6 var(--body); }
