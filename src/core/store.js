@@ -177,7 +177,12 @@ export class Store {
     return this.patch(id, { pinned: on ? true : undefined }, opts);
   }
 
-  /** 대화의 겉 정보(이름, 고정)만 고친다. 마지막으로 쓴 시각은 그대로 둔다 */
+  /** 대화를 보관함에 넣거나 꺼낸다. 보관하면 고정은 푼다 */
+  archive(id, on, opts) {
+    return this.patch(id, on ? { archived: true, pinned: undefined } : { archived: undefined }, opts);
+  }
+
+  /** 대화의 겉 정보(이름, 고정, 보관)만 고친다. 마지막으로 쓴 시각은 그대로 둔다 */
   patch(id, fields, { chat, app = 'pixel-desktop', locked = false } = {}) {
     const release = locked ? () => {} : this.lock(id, app);
     try {
@@ -209,7 +214,7 @@ function alive(pid) {
   }
 }
 
-const summary = ({ id, title, updated, folder, pinned }) => ({ id, title, updated, folder, ...(pinned ? { pinned: true } : {}) });
+const summary = ({ id, title, updated, folder, pinned, archived }) => ({ id, title, updated, folder, ...(pinned ? { pinned: true } : {}), ...(archived ? { archived: true } : {}) });
 
 /** 같은 폴더인지(Windows 는 대소문자와 구분자를 가리지 않는다) */
 function sameFolder(folder) {

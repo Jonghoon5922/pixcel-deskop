@@ -611,6 +611,12 @@ function registerIpc() {
     return state();
   });
 
+  handle('archive-chat', ({ id, on }) => {
+    const live = running.has(id);
+    chats.set(id, store.archive(id, Boolean(on), live ? { chat: chats.get(id), locked: true } : {}));
+    return state();
+  });
+
   // 목록의 프로젝트(폴더)에서 새 대화를 시작한다. 이미 대화에 쓰인 폴더만 받는다
   handle('use-folder', (folder) => {
     const known = store.list().some((c) => c.folder === folder);
@@ -649,6 +655,7 @@ function registerIpc() {
     for (const a of attachments) staged.delete(a.id);
     chat.messages.push(prompt);
     chat.lastError = undefined;
+    delete chat.archived; // 보관한 대화에 다시 물으면 보관함에서 꺼낸다
     store.save(chat);
     runChat(chat, profile, isNew).finally(release).then((end) => titleAfter(chat, profile, end));
     return { id: chat.id, title: chat.title, folder: chat.folder };

@@ -418,46 +418,93 @@ function ago(t, now = Date.now()) {
   return d.getFullYear() === new Date(now).getFullYear() ? `${d.getMonth() + 1}월 ${d.getDate()}일` : `${d.getFullYear()}. ${d.getMonth() + 1}. ${d.getDate()}.`;
 }
 
-/** 대화 목록의 한 줄 */
+/** 대화 목록의 한 줄. 오른쪽에는 마지막으로 쓴 때가 보이고, 마우스를 올리면 ⋯ 단추가 나와 메뉴(고정, 이름 바꾸기, 보관, 삭제)를 연다 */
+let menuFor = null; // 메뉴를 열어 둔 대화 ID
+function closeMenu() {
+  if (!menuFor) return;
+  menuFor = null;
+  renderChrome();
+}
+document.addEventListener('click', (e) => {
+  if (menuFor && !e.target.closest?.('.chat .menu, .chat .more')) closeMenu();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && menuFor) closeMenu();
+});
+$('chats').addEventListener('scroll', closeMenu);
+window.addEventListener('resize', closeMenu);
+
+/** 열린 메뉴를 ⋯ 단추 아래에 둔다. 목록에 잘리지 않게 창 기준으로 놓고, 아래에 자리가 없으면 위로 연다 */
+function placeMenu() {
+  const row = document.querySelector('#chats .chat.menu-open');
+  if (!row) return;
+  const menu = row.querySelector('.menu');
+  const at = row.querySelector('.more').getBoundingClientRect();
+  const size = menu.getBoundingClientRect();
+  const top = at.bottom + size.height + 8 > innerHeight ? at.top - size.height - 2 : at.bottom + 2;
+  menu.style.top = `${Math.max(4, top)}px`;
+  menu.style.left = `${Math.max(4, Math.min(at.right - size.width, innerWidth - size.width - 4))}px`;
+}
+
 function chatRow(c) {
-  const row = el('div', `chat${c.id === chat?.id ? ' on' : ''}${busy.has(c.id) ? ' busy' : ''}`);
+  const row = el('div', `chat${c.id === chat?.id ? ' on' : ''}${busy.has(c.id) ? ' busy' : ''}${menuFor === c.id ? ' menu-open' : ''}`);
   const open = el('button', 'open', c.title);
   open.title = c.title;
   open.onclick = () => openChat(c.id);
-  const pin = el('button', 'pin', c.pinned ? '해제' : '고정');
-  pin.title = c.pinned ? '고정을 풉니다' : '목록 맨 위에 고정합니다';
-  pin.setAttribute('aria-label', `${c.title} ${c.pinned ? '고정 해제' : '고정'}`);
-  pin.onclick = async () => {
+  const change = async (name, arg, done) => {
+    menuFor = null;
     try {
-      state = await ask('pinChat', { id: c.id, on: !c.pinned });
+      state = await ask(name, arg);
+      if (done) say(done, 'idle', 3000);
     } catch (e) {
       say(e.message, 'stuck', 6000);
     }
     renderChrome();
   };
-  const ren = el('button', 'ren', '이름');
-  ren.title = '이 대화의 이름을 바꿉니다';
-  ren.setAttribute('aria-label', `${c.title} 이름 바꾸기`);
-  ren.onclick = () => renameRow(row, c);
-  const del = el('button', 'del', '삭제');
-  del.setAttribute('aria-label', `${c.title} 삭제`);
-  del.onclick = async () => {
+  const item = (cls, text, fn) => {
+    const b = el('button', cls, text);
+    b.type = 'button';
+    b.setAttribute('role', 'menuitem');
+    b.onclick = fn;
+    return b;
+  };
+  const pin = item('pin', c.pinned ? '고정 해제' : '맨 위에 고정', () => change('pinChat', { id: c.id, on: !c.pinned }));
+  const ren = item('ren', '이름 바꾸기', () => {
+    menuFor = null;
+    renameRow(row, c);
+  });
+  const arc = item('arc', c.archived ? '보관함에서 꺼내기' : '보관함에 넣기', () => change('archiveChat', { id: c.id, on: !c.archived }, c.archived ? '보관함에서 꺼냈습니다' : '보관함에 넣었습니다'));
+  const del = item('del', '삭제', async () => {
     if (!del.classList.contains('sure')) {
       del.classList.add('sure');
       del.textContent = '정말 삭제';
       setTimeout(() => { del.classList.remove('sure'); del.textContent = '삭제'; }, 2500);
       return;
     }
+    menuFor = null;
     state = await ask('deleteChat', c.id);
     busy.delete(c.id);
     queued.delete(c.id);
     if (chat?.id === c.id) newChat();
     else renderChrome();
+  });
+  const menu = el('div', 'menu');
+  menu.setAttribute('role', 'menu');
+  menu.hidden = menuFor !== c.id;
+  menu.append(...(c.archived ? [arc, ren, del] : [pin, ren, arc, del]));
+  const more = el('button', 'more', '⋯');
+  more.type = 'button';
+  more.title = '고정, 이름 바꾸기, 보관, 삭제';
+  more.setAttribute('aria-label', `${c.title} 메뉴`);
+  more.setAttribute('aria-haspopup', 'menu');
+  more.setAttribute('aria-expanded', String(menuFor === c.id));
+  more.onclick = () => {
+    menuFor = menuFor === c.id ? null : c.id;
+    renderChrome();
   };
-  // 마지막으로 쓴 때. 마우스를 올리면 단추들이 그 자리에 나온다
   const when = el('span', 'when', ago(c.updated));
   when.title = new Date(c.updated).toLocaleString('ko', { dateStyle: 'medium', timeStyle: 'short' });
-  row.append(open, when, pin, ren, del);
+  row.append(open, when, more, menu);
   return row;
 }
 
@@ -504,8 +551,9 @@ const NO_FOLDER = '';
 /** 대화 목록: 프로젝트(대화를 나눈 폴더)별로 묶는다. 최근에 쓴 프로젝트가 위에 오고, 머리를 눌러 접는다 */
 function renderChats(nav) {
   // 고정한 대화는 맨 위에 둔다
-  const pinned = state.chats.filter((c) => c.pinned);
-  const rest = state.chats.filter((c) => !c.pinned);
+  const archived = state.chats.filter((c) => c.archived);
+  const pinned = state.chats.filter((c) => c.pinned && !c.archived);
+  const rest = state.chats.filter((c) => !c.pinned && !c.archived);
   if (pinned.length) {
     nav.append(el('h3', 'pinned', '고정'));
     for (const c of pinned) nav.append(chatRow(c));
@@ -549,7 +597,22 @@ function renderChats(nav) {
     nav.append(line);
     if (!shut) for (const c of list) nav.append(chatRow(c));
   }
+  // 보관함: 맨 아래에 접어 둔다. 지금 보는 대화가 보관함에 있으면 펴 둔다
+  if (archived.length) {
+    const openBox = showArchive || archived.some((c) => c.id === chat?.id || c.id === menuFor);
+    const head = el('button', `group archive${openBox ? '' : ' shut'}`);
+    head.append(el('span', 'name', '보관함'), el('span', 'n', String(archived.length)));
+    head.title = '보관한 대화. 찾기에는 그대로 나옵니다';
+    head.setAttribute('aria-expanded', String(openBox));
+    head.onclick = () => {
+      showArchive = !openBox;
+      renderChrome();
+    };
+    nav.append(head);
+    if (openBox) for (const c of archived) nav.append(chatRow(c));
+  }
 }
+let showArchive = false;
 
 // ---------- 대화 찾기 ----------
 // 왼쪽 위 칸에 적으면 목록 대신 찾은 대화를 보여 준다. 고르면 그 대화를 열고 찾은 낱말을 칠한다
@@ -619,7 +682,7 @@ function renderFound(nav) {
     if (h.role !== 'title') snip.append(marked_(h.snippet, finding.terms));
     const when = new Date(h.updated).toLocaleDateString('ko', { month: 'short', day: 'numeric' });
     // 전체에서 찾을 때는 어느 프로젝트의 대화인지도 보인다
-    const where = !finding.here && h.folder ? ` · ${baseName(h.folder)}` : '';
+    const where = `${!finding.here && h.folder ? ` · ${baseName(h.folder)}` : ''}${h.archived ? ' · 보관함' : ''}`;
     row.append(title, snip, el('small', '', `${when}${h.hits ? ` · ${h.hits}곳` : ''}${where}`));
     row.onclick = () => openFound(h);
     nav.append(row);
@@ -732,6 +795,7 @@ function renderChrome() {
       renderChats(nav);
       if (!state.chats.length) nav.append(el('p', 'empty-list', '나눈 대화가 여기에 쌓입니다.'));
     }
+    placeMenu();
   }
 
   const ctx = $('context');

@@ -14,6 +14,7 @@ contextBridge.exposeInMainWorld('pixel', {
   deleteChat: call('delete-chat'),
   renameChat: call('rename-chat'),
   pinChat: call('pin-chat'),
+  archiveChat: call('archive-chat'),
   useFolder: call('use-folder'),
   agentRead: call('agent-read'),
   agentSave: call('agent-save'),

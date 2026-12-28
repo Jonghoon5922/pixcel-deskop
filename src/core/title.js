@@ -39,7 +39,7 @@ export async function makeTitle({ client, caps = {}, question, answer, signal })
     messages: [{ role: 'system', content: PROMPT }, { role: 'user', content: `<question>\n${q}\n</question>\n\n<answer>\n${a}\n</answer>\n\n이 대화의 제목:` }],
     stream: true,
     includeUsage: caps.usage !== false,
-    maxTokens: 1024, // 생각하는 모델도 제목을 낼 자리를 남긴다
+    maxTokens: 2048, // 생각하는 모델도 제목을 낼 자리를 남긴다(실제 모델이 생각에 400토큰 안팎을 썼다)
     signal,
   });
   return cleanTitle(r.text);

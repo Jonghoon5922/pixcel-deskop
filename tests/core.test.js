@@ -1545,6 +1545,13 @@ test('대화 고정과 찾기 범위: 고정은 목록 순서를 바꾸지 않�
   assert.deepEqual(store.list().map((x) => x.updated).sort(), before, '고정해도 마지막으로 쓴 시각은 그대로다');
   store.pin(a.id, false);
   assert.ok(!('pinned' in store.load(a.id)) || store.load(a.id).pinned === undefined);
+  // 보관하면 고정이 풀리고, 찾기에는 그대로 나온다
+  store.pin(b.id, true);
+  store.archive(b.id, true);
+  assert.deepEqual(store.list().filter((x) => x.archived).map((x) => [x.id, Boolean(x.pinned)]), [[b.id, false]]);
+  assert.equal(store.search('숙박비').find((h) => h.id === b.id).archived, true);
+  store.archive(b.id, false);
+  assert.ok(!store.list().some((x) => x.archived));
   assert.equal(store.search('숙박비').length, 3);
   const here = store.search('숙박비', 50, { folder: `${path.join(base, process.platform === 'win32' ? 'proja' : 'ProjA')}${path.sep}` });
   assert.deepEqual(here.map((h) => h.id), [a.id], '그 폴더의 대화만(Windows 는 대소문자를 가리지 않는다)');

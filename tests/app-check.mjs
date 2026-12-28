@@ -603,10 +603,31 @@ try {
   assert.equal(await js(`document.querySelectorAll('#chats .group').length`), 1, '고정한 대화는 원래 묶음에서 뺀다');
   assert.match(await fs.readFile(path.join(data, 'conversations', (await fs.readdir(path.join(data, 'conversations'))).find((f) => f.endsWith('.json'))), 'utf8'), /"messages"/);
   await shot('9d-고정');
-  assert.equal(await js(`document.querySelector('#chats .chat .pin').textContent`), '해제');
+  assert.equal(await js(`document.querySelector('#chats .chat .pin').textContent`), '고정 해제');
   await click('#chats .chat .pin');
   await until(`!document.querySelector('#chats h3.pinned')`, '고정 풀기');
   assert.deepEqual(await titles(), [...order.slice(0, -1), '내가 붙인 이름'], '풀면 제자리로 돌아간다');
+
+  // 대화 메뉴와 보관함: ⋯ 를 누르면 메뉴가 열리고, 보관한 대화는 맨 아래의 접힌 보관함으로 간다
+  const lastRow = `[...document.querySelectorAll('#chats .chat')].at(-1)`;
+  assert.equal(await js(`${lastRow}.querySelector('.menu').hidden`), true);
+  await js(`${lastRow}.querySelector('.more').click()`);
+  await until(`document.querySelector('#chats .chat.menu-open .menu:not([hidden])')`, '대화 메뉴');
+  assert.deepEqual(await js(`[...document.querySelectorAll('#chats .chat.menu-open .menu button')].map((b) => b.textContent)`), ['맨 위에 고정', '이름 바꾸기', '보관함에 넣기', '삭제']);
+  await shot('9g-대화메뉴');
+  await js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  await until(`!document.querySelector('#chats .chat.menu-open')`, 'Esc 로 메뉴 닫기');
+  await js(`${lastRow}.querySelector('.arc').click()`);
+  await until(`document.querySelector('#chats .group.archive.shut')`, '보관함');
+  assert.equal(await js(`document.querySelector('#chats .group.archive').textContent`), '보관함1');
+  assert.deepEqual(await titles(), order.slice(0, -1), '보관한 대화는 목록에서 빠진다');
+  await click('#chats .group.archive');
+  await until(`${lastRow}.querySelector('.open').textContent === '내가 붙인 이름'`, '보관함 펴기');
+  assert.deepEqual(await js(`[...${lastRow}.querySelectorAll('.menu button')].map((b) => b.textContent)`), ['보관함에서 꺼내기', '이름 바꾸기', '삭제']);
+  await shot('9h-보관함');
+  await js(`${lastRow}.querySelector('.arc').click()`);
+  await until(`!document.querySelector('#chats .group.archive')`, '보관함에서 꺼내기');
+  assert.deepEqual(await titles(), [...order.slice(0, -1), '내가 붙인 이름']);
 
   // 프로젝트 묶음의 ＋ 로 그 폴더에서 새 대화를 시작한다
   await js(`[...document.querySelectorAll('#chats .group-new')].at(-1).click()`);

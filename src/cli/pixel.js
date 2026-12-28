@@ -569,7 +569,7 @@ function listChats(ws, json) {
   if (!list.length) return out('대화가 없습니다.\n');
   for (const c of list.slice(0, 30)) {
     const when = new Date(c.updated).toLocaleString('ko', { dateStyle: 'short', timeStyle: 'short' });
-    out(`${color('beanie', c.id.slice(0, 8))}  ${dim(when.padEnd(16))}  ${c.title}${c.folder ? dim(`  ${c.folder}`) : ''}\n`);
+    out(`${color('beanie', c.id.slice(0, 8))}  ${dim(when.padEnd(16))}  ${c.title}${c.archived ? dim(' (보관)') : ''}${c.folder ? dim(`  ${c.folder}`) : ''}\n`);
   }
   if (process.stdout.isTTY) out(dim(`\n이어서 하기: pixel -r <ID 앞부분>   이 폴더의 마지막 대화: pixel -c\n`));
 }

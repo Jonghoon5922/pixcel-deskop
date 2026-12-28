@@ -56,9 +56,17 @@ nav .group:hover { color: var(--ink); }
 .chat:hover { background: color-mix(in srgb, var(--suit-wash) 60%, transparent); }
 .chat.on { background: var(--suit-wash); }
 .chat .open { flex: 1; min-width: 0; border: 0; background: none; text-align: left; padding: 6px 8px; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chat .del, .chat .ren, .chat .pin { border: 0; background: none; color: var(--soft); padding: 4px 0; width: 0; overflow: hidden; white-space: nowrap; font-size: 12px; }
-.chat:hover .del, .chat .del:focus-visible, .chat .del.sure, .chat:hover .ren, .chat .ren:focus-visible, .chat:hover .pin, .chat .pin:focus-visible { width: auto; padding-inline: 5px; }
-.chat .del.sure { color: var(--bad); font-weight: 600; }
+.chat { position: relative; }
+.chat .more { flex: none; display: none; border: 0; background: none; color: var(--soft); padding: 2px 8px; font-size: 15px; line-height: 1; border-radius: 2px; }
+.chat:hover .more, .chat:focus-within .more, .chat.menu-open .more { display: block; }
+.chat .more:hover, .chat.menu-open .more { color: var(--ink); }
+.chat .menu { position: fixed; z-index: 5; min-width: 140px; padding: 4px; display: flex; flex-direction: column; background: var(--paper); border: 1px solid var(--line); border-radius: 3px; box-shadow: 0 4px 14px rgb(0 0 0 / 0.14); }
+.chat .menu[hidden] { display: none; }
+.chat .menu button { border: 0; background: none; text-align: left; padding: 6px 10px; font-size: 13px; color: var(--ink); border-radius: 2px; white-space: nowrap; }
+.chat .menu button:hover, .chat .menu button:focus-visible { background: var(--suit-wash); }
+.chat .menu .del { color: var(--bad); }
+.chat .menu .del.sure { font-weight: 600; }
+nav .group.archive { margin-top: 18px; }
 .chat .rename { flex: 1; min-width: 0; margin: 2px 4px; padding: 4px 6px; border: 1px solid var(--beanie); border-radius: 2px; background: var(--paper); color: var(--ink); font: inherit; font-size: 14px; }
 .chat.busy .open::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 7px; background: var(--beanie); vertical-align: 2px; }
 .chat-search { margin-top: 10px; }
@@ -306,4 +314,4 @@ label.title-check { margin-top: 14px; }
 
 /* 대화 줄의 마지막으로 쓴 때. 마우스를 올리거나 단추에 초점이 가면 단추들에 자리를 내준다 */
 .chat .when { flex: none; padding: 0 8px 0 4px; font-size: 11px; color: var(--soft); white-space: nowrap; }
-.chat:hover .when, .chat:focus-within .when, .chat.renaming .when { display: none; }
+.chat:hover .when, .chat:focus-within .when, .chat.menu-open .when, .chat.renaming .when { display: none; }
