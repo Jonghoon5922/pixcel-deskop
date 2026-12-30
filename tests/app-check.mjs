@@ -766,6 +766,12 @@ try {
     await click('#f-guard');
     await until(`document.getElementById('guard-note').textContent.includes('가드의 목적지 "main"(내부)로 보냅니다')`, '주소가 같은 목적지 찾기');
     await shot('9l-가드연결');
+    // Claude API 연결에서도 가드를 켤 수 있다. 주소는 /v1 을 붙여서 대조한다
+    const setKind = (k) => js(`(() => { const s = document.getElementById('f-kind'); s.value = '${k}'; s.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await setKind('anthropic');
+    await until(`!document.getElementById('f-guard').disabled && document.getElementById('f-guard').checked && document.getElementById('guard-note').textContent.includes('가드의 목적지 "main"')`, 'Claude 연결의 가드 안내');
+    await setKind('openai');
+    await until(`document.getElementById('guard-note').textContent.includes('가드의 목적지 "main"(내부)로 보냅니다')`, '연결 종류 되돌리기');
     await click('#save');
     await until(`!document.getElementById('settings').open`, '가드 연결 저장(가드를 거쳐 시험)');
     const mine = (await savedGuard()).profiles.find((p) => p.model === 'qwen-test');

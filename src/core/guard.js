@@ -54,9 +54,21 @@ export function matchUpstream(status, baseUrl) {
   return status?.upstreams?.find((u) => u.baseUrl && sameBase(u.baseUrl, baseUrl)) || null;
 }
 
-/** 이름으로 고른 목적지의 주소. 가드는 /u/<이름>/v1 을 그 목적지의 /v1 로 보낸다 */
-export function guardBaseUrl(port, name) {
-  return `http://127.0.0.1:${port}/u/${encodeURIComponent(name)}/v1`;
+/**
+ * 이름으로 고른 목적지의 주소. 가드는 /u/<이름>/v1 을 그 목적지의 /v1 로 보낸다.
+ * Claude API 연결은 SDK 가 주소 뒤에 /v1/messages 를 붙이므로 /v1 을 뺀 주소를 준다
+ */
+export function guardBaseUrl(port, name, kind = 'openai') {
+  return `http://127.0.0.1:${port}/u/${encodeURIComponent(name)}${kind === 'anthropic' ? '' : '/v1'}`;
+}
+
+/**
+ * 가드의 목적지와 대조할 주소. 가드의 목적지는 /v1 까지 적은 주소다.
+ * Claude API 연결은 주소를 /v1 없이 적거나 비워 두므로(기본 주소) /v1 을 붙여서 맞춘다. baseUrl 은 정리한 주소여야 한다
+ */
+export function guardTarget(kind, baseUrl) {
+  if (kind !== 'anthropic') return baseUrl;
+  return `${String(baseUrl || 'https://api.anthropic.com').replace(/\/+$/, '').replace(/\/messages$/, '').replace(/\/v1$/, '')}/v1`;
 }
 
 /** 가드가 켜져 있는지와 등록된 목적지를 확인한다. 꺼져 있거나 다른 프로그램이 그 포트를 쓰면 on 이 false 다 */

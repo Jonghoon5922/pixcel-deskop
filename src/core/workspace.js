@@ -19,7 +19,7 @@ import { Browser } from './browser.js';
 import { compactChat, compactPolicy, cutPoint, tailCost } from './compact.js';
 import { addAttachment, removeAttachment } from './attach.js';
 import { Checkpoints } from './checkpoint.js';
-import { ensureGuard, guardBaseUrl, guardSettings } from './guard.js';
+import { ensureGuard, guardBaseUrl, guardSettings, guardTarget } from './guard.js';
 
 /** 데스크탑 앱의 사용자 데이터 폴더(Electron 의 appData/PixelDesktop). PIXEL_DESKTOP_DATA 가 있으면 그것을 쓴다 */
 export function dataDir(env = process.env) {
@@ -88,9 +88,9 @@ export class Workspace {
     }
   }
 
-  /** 픽셀 가드를 거치는 연결인지(가드는 아직 OpenAI 호환 방식만 받는다) */
+  /** 픽셀 가드를 거치는 연결인지 */
   guardOf(p) {
-    return Boolean(p?.guard) && p.kind !== 'anthropic';
+    return Boolean(p?.guard);
   }
 
   /**
@@ -99,11 +99,13 @@ export class Workspace {
    */
   clientFor(p, apiKey, idleMs) {
     if (!this.guardOf(p)) return createClient({ kind: p.kind, baseUrl: p.baseUrl, model: p.model, apiKey, fetch: this.fetch, idleMs });
-    const baseUrl = normalizeBaseUrl(p.baseUrl);
+    // Claude API 연결은 주소를 비워 두면 기본 주소를 쓴다
+    const baseUrl = p.kind === 'anthropic' && !String(p.baseUrl || '').trim() ? '' : normalizeBaseUrl(p.baseUrl);
+    const target = guardTarget(p.kind, baseUrl);
     const route = async () => {
       const g = guardSettings(this.settings);
-      const st = await ensureGuard({ port: g.port, path: g.path, baseUrl, ...this.guardOpts });
-      return guardBaseUrl(g.port, st.upstream.name);
+      const st = await ensureGuard({ port: g.port, path: g.path, baseUrl: target, ...this.guardOpts });
+      return guardBaseUrl(g.port, st.upstream.name, p.kind);
     };
     return createClient({ kind: p.kind, baseUrl, model: p.model, apiKey, fetch: this.fetch, idleMs, headers: { 'X-Pixel-Client': this.app }, route });
   }

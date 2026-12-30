@@ -94,10 +94,15 @@ const toTools = (tools, stream) => tools.map((t) => {
   return tool;
 });
 
-function toError(e, timedOut, idleMs, signal) {
+function toError(e, timedOut, idleMs, signal, guard = false) {
   if (signal?.aborted) return new DOMException('취소됨', 'AbortError');
   if (timedOut) return new LlmError('timeout', `서버가 ${Math.round(idleMs / 1000)}초 동안 응답하지 않았습니다.`);
   if (e instanceof LlmError) return e;
+  // 픽셀 가드가 스스로 만든 오류(차단 등)는 가드의 안내를 그대로 보인다
+  if (e instanceof Anthropic.APIError && e.error?.error?.type === 'pixel_guard_error' && typeof e.error.error.message === 'string') {
+    const id = e.headers?.get?.('x-pixel-guard-id') || '';
+    return new LlmError('guard', `${e.error.error.message}${id ? `\n가드 기록 번호: ${id}` : ''}`);
+  }
   if (e instanceof Anthropic.APIError && e.status) {
     const detail = String(e.error?.error?.message || e.message || '').replace(/\s+/g, ' ').trim().slice(0, 400);
     const tail = detail ? `\n서버 응답: ${detail}` : '';
@@ -110,6 +115,7 @@ function toError(e, timedOut, idleMs, signal) {
   }
   if (e instanceof Anthropic.APIConnectionError || e instanceof TypeError) {
     const why = e.cause?.code || e.cause?.message || e.message;
+    if (guard) return new LlmError('guard', `픽셀 가드에 연결할 수 없습니다. 픽셀 가드가 켜져 있는지 확인해 주세요. 이 연결은 가드를 거치도록 설정되어 있어서, 가드 없이는 보내지 않습니다.\n원인: ${why}`);
     return new LlmError('connect', `Anthropic 서버에 연결할 수 없습니다. 주소와 네트워크, 프록시를 확인해 주세요.\n원인: ${why}`);
   }
   // 도구 입력을 아예 읽지 못하면 SDK 가 이쪽으로 던진다
@@ -117,24 +123,45 @@ function toError(e, timedOut, idleMs, signal) {
 }
 
 export class AnthropicClient {
-  constructor({ baseUrl, model, apiKey, fetch = globalThis.fetch, idleMs = 180_000 }) {
+  /**
+   * headers: 요청마다 덧붙일 헤더
+   * route: 픽셀 가드를 거치는 연결에서, 요청마다 보낼 주소를 정하는 함수. 가드로 보낼 수 없으면 오류를 던져서 보내지 않는다
+   */
+  constructor({ baseUrl, model, apiKey, fetch = globalThis.fetch, idleMs = 180_000, headers = null, route = null }) {
     this.kind = 'anthropic';
     this.baseUrl = normalizeAnthropicUrl(baseUrl);
     this.model = model;
     this.idleMs = idleMs;
-    this.api = new Anthropic({
+    this.route = route;
+    this.guard = Boolean(route);
+    this.last = null; // 가드를 거친 마지막 답: { id, rerouted }
+    this.make = (baseURL) => new Anthropic({
       apiKey: apiKey || 'missing-key',
-      baseURL: this.baseUrl,
+      baseURL,
+      defaultHeaders: headers || undefined,
       // 리다이렉트를 따라가면 대화와 키가 등록하지 않은 서버로 갈 수 있다
-      fetch: (url, init) => fetch(url, { ...init, redirect: 'error' }),
+      fetch: async (url, init) => {
+        const res = await fetch(url, { ...init, redirect: 'error' });
+        const id = this.guard && /\/messages(\?|$)/.test(String(url)) ? res.headers.get('x-pixel-guard-id') || '' : '';
+        if (id) this.last = { id, rerouted: res.headers.get('x-pixel-guard-rerouted') || '' };
+        return res;
+      },
       timeout: 60 * 60 * 1000, // 응답이 멈추는 것은 idleMs 로 따로 끊는다
       maxRetries: 2,
     });
+    this.api = this.make(this.baseUrl);
     this.info = null;
   }
 
   /** 응답이 idleMs 동안 멈추면 끊는다 */
   async #guard(signal, run) {
+    if (this.route) {
+      const base = await this.route();
+      if (base !== this.baseUrl) {
+        this.baseUrl = base;
+        this.api = this.make(base);
+      }
+    }
     const ctl = new AbortController();
     let timedOut = false;
     let timer;
@@ -149,7 +176,7 @@ export class AnthropicClient {
     try {
       return await run(ctl.signal, touch);
     } catch (e) {
-      throw toError(e, timedOut, this.idleMs, signal);
+      throw toError(e, timedOut, this.idleMs, signal, this.guard);
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);

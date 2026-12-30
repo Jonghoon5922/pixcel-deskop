@@ -1885,8 +1885,18 @@ test('픽셀 가드: 주소가 같은 목적지를 찾아 가드로 보내고, �
       assert.match(missing.error, /서버 주소\(http:\/\/127\.0\.0\.1:7\/v1\)가 목적지로 등록되어 있지 않습니다/);
       assert.equal(guard.seen.length, seen);
 
-      // Claude API 연결과 가드를 켜지 않은 연결은 가드를 거치지 않는다
-      assert.equal(ws.guardOf({ ...profile, kind: 'anthropic' }), false);
+      // Claude API 연결도 가드를 거친다. 주소는 /v1 을 붙여서 대조하고, 보낼 때는 /v1 없이 준다(SDK 가 붙인다)
+      const { guardTarget } = await import('../src/core/guard.js');
+      assert.equal(ws.guardOf({ ...profile, kind: 'anthropic' }), true);
+      assert.equal(guardTarget('anthropic', ''), 'https://api.anthropic.com/v1');
+      assert.equal(guardTarget('anthropic', 'https://api.anthropic.com/v1/'), 'https://api.anthropic.com/v1');
+      assert.equal(guardTarget('openai', 'http://a/v1'), 'http://a/v1');
+      assert.equal(guardBaseUrl(4141, 'claude', 'anthropic'), 'http://127.0.0.1:4141/u/claude');
+      const cl = ws.clientFor({ ...profile, kind: 'anthropic', baseUrl: s.url }, 'sk-ant-x');
+      assert.equal(cl.kind, 'anthropic');
+      assert.equal(typeof cl.route, 'function');
+      assert.equal(await cl.route(), `http://127.0.0.1:${guard.port}/u/main`);
+      // 가드를 켜지 않은 연결은 가드를 거치지 않는다
       const plain = ws.clientFor({ ...profile, guard: false }, '');
       assert.equal(plain.route, null);
       assert.equal(plain.baseUrl, `${s.url}/v1`);

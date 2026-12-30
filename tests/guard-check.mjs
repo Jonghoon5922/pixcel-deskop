@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { fakeLlm } from './fake-llm.js';
+import { fakeAnthropic } from './fake-anthropic.js';
 import { Workspace } from '../src/core/workspace.js';
 import { guardStatus } from '../src/core/guard.js';
 
@@ -30,6 +31,14 @@ const reply = (body) => {
 // 목적지는 주소로 고르므로 내부용과 외부용 서버를 따로 띄운다
 const llm = await fakeLlm(reply);
 const ext = await fakeLlm(reply);
+// Claude API 방식의 외부 목적지
+const claude = await fakeAnthropic((body) => {
+  const last = body.messages.at(-1).content;
+  const text = typeof last === 'string' ? last : last.map((b) => b.text || '').join('');
+  if (last.some?.((b) => b.type === 'tool_result')) return { text: '도구 결과를 받았습니다' };
+  if (/위험/.test(text)) return { text: '실행하겠습니다.', calls: [['run_command', { command: 'rm -rf /' }]] };
+  return { thinking: '그대로 되돌려 말한다', text: `받은 글: ${text}` };
+});
 const urls = { inner: `${llm.url}/v1`, outer: `${ext.url}/v1`, nope: 'http://127.0.0.1:7/v1' };
 const gw = await startGateway({
   config: {
@@ -37,6 +46,7 @@ const gw = await startGateway({
     upstreams: [
       { name: 'inner', baseUrl: `${llm.url}/v1`, zone: 'internal' },
       { name: 'outer', baseUrl: urls.outer, zone: 'external' },
+      { name: 'claude', baseUrl: `${claude.url}/v1`, zone: 'external' },
     ],
   },
   baseDir: path.join(tmp, 'guard'),
@@ -44,7 +54,7 @@ const gw = await startGateway({
 
 const step = (name) => console.log(`✔ ${name}`);
 try {
-  const ws = new Workspace({ dir: path.join(tmp, 'pixel'), app: 'pixel-desktop' });
+  const ws = new Workspace({ dir: path.join(tmp, 'pixel'), app: 'pixel-desktop', unseal: async (v) => v });
   ws.settings.guard = { port: gw.port };
   ws.guardOpts = { waitMs: 300, launch: () => false };
   const profile = (guard) => ({ id: guard, name: guard, kind: 'openai', baseUrl: urls[guard], model: 'qwen-test', contextTokens: 32768, caps: { stream: true, usage: true, tools: true, streamTools: true }, guard: true });
@@ -59,7 +69,7 @@ try {
 
   const st = await guardStatus(gw.port);
   assert.equal(st.on, true);
-  assert.deepEqual(st.upstreams.map((u) => `${u.name}:${u.zone}:${u.baseUrl}`), [`inner:internal:${urls.inner}`, `outer:external:${urls.outer}`]);
+  assert.deepEqual(st.upstreams.map((u) => `${u.name}:${u.zone}:${u.baseUrl}`), [`inner:internal:${urls.inner}`, `outer:external:${urls.outer}`, `claude:external:${claude.url}/v1`]);
   step(`가드 상태 확인 (${st.version})`);
 
   // 내부 목적지: 그대로 전달하고 기록한다
@@ -94,6 +104,44 @@ try {
   assert.match(chat.messages.at(-1).content, /픽셀 가드/);
   step('위험한 도구 호출을 가드가 차단하면 픽셀은 실행하지 않는다');
 
+  // Claude API 연결: 가드를 거쳐 스트리밍으로 답을 받고, 가린 값을 되돌리고, 위험한 도구 호출은 오지 않는다
+  const cp = { id: 'claude', name: 'claude', kind: 'anthropic', baseUrl: claude.url, model: 'claude-test', contextTokens: 200000, caps: { stream: true, usage: true, tools: true, streamTools: true }, guard: true, keyEnc: 'sk-ant-test' };
+  const EMAIL = 'hong.gildong@corp.example.com';
+  const chatC = { id: crypto.randomUUID(), title: 'claude', messages: [{ role: 'user', content: `담당자 메일은 ${EMAIL} 입니다` }] };
+  let endC = await ws.runTurn(chatC, { profile: cp, approve: async () => 'once' });
+  assert.equal(endC.status, 'done', endC.error);
+  const post = () => claude.requests.filter((q) => q.body).at(-1);
+  const sentC = JSON.stringify(post().body.messages);
+  assert.ok(!sentC.includes(EMAIL) && /\[PG_EMAIL_1\]/.test(sentC), '외부로는 메일 주소를 보내지 않는다');
+  assert.equal(post().headers['x-pixel-client'], 'pixel-desktop');
+  assert.equal(chatC.messages.at(-1).content, `받은 글: 담당자 메일은 ${EMAIL} 입니다`, '답에서는 원래 값으로 되돌린다');
+  const rc = await last();
+  assert.deepEqual([rc.upstream, rc.path, rc.masked, rc.response.reasoning], ['claude', '/v1/messages', 1, '그대로 되돌려 말한다']);
+  assert.equal(chatC.messages.at(-1)._guard.id, rc.id, '답에 남긴 번호가 가드의 기록 번호와 같다');
+  // 이어지는 질문: 생각 블록을 서명째 돌려보내도 가드가 바꾸지 않는다
+  chatC.messages.push({ role: 'user', content: '다시 말해 줘' });
+  endC = await ws.runTurn(chatC, { profile: cp, approve: async () => 'once' });
+  assert.equal(endC.status, 'done', endC.error);
+  const think = post().body.messages.flatMap((m) => (Array.isArray(m.content) ? m.content : [])).find((b) => b.type === 'thinking');
+  assert.deepEqual([think?.thinking, typeof think?.signature], ['그대로 되돌려 말한다', 'string']);
+  step('Claude 연결: 가드를 거쳐 답을 받고, 메일 주소를 가렸다가 되돌린다');
+
+  let askedC = 0;
+  const chatD = { id: crypto.randomUUID(), title: 'claude 위험', messages: [{ role: 'user', content: '위험한 명령을 실행해 줘' }], folder: work };
+  const endD = await ws.runTurn(chatD, { profile: cp, approve: async () => { askedC++; return 'deny'; } });
+  assert.equal(endD.status, 'done', endD.error);
+  assert.equal(askedC, 0, '차단된 도구 호출은 픽셀에 오지 않는다');
+  assert.match(chatD.messages.at(-1).content, /픽셀 가드\] 모델이 요청한 도구 호출을 차단/);
+  step('Claude 연결: 위험한 도구 호출을 가드가 차단하면 픽셀은 실행하지 않는다');
+
+  gw.config.policy.types = { email: 'block' };
+  const chatE = { id: crypto.randomUUID(), title: 'claude 차단', messages: [{ role: 'user', content: `메일 ${EMAIL}` }] };
+  const endE = await ws.runTurn(chatE, { profile: cp, approve: async () => 'once' });
+  gw.config.policy.types = {};
+  assert.equal(endE.kind, 'guard', endE.error);
+  assert.match(endE.error, /픽셀 가드가 이 요청을 차단했습니다[\s\S]*가드 기록 번호: /);
+  step('Claude 연결: 가드가 요청을 차단하면 가드의 안내와 기록 번호를 보인다');
+
   // 등록하지 않은 주소
   const d = await run('nope', '보내 줘');
   assert.equal(d.end.kind, 'guard');
@@ -113,5 +161,6 @@ try {
   await gw.close().catch(() => {});
   await llm.close();
   await ext.close();
+  await claude.close();
   fs.rmSync(tmp, { recursive: true, force: true });
 }

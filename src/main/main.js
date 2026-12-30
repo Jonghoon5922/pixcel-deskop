@@ -17,7 +17,7 @@ import { AGENT_TOOL_GROUPS, removeAgent, saveAgent, scanAgents } from '../core/s
 import { shimText, userPath } from '../core/userpath.js';
 import { describe as describeSchedule, nextRun, normalizeSchedule, ScheduleError, taskXml } from '../core/schedule.js';
 import * as winTasks from '../core/winTasks.js';
-import { guardSettings, guardStatus, matchUpstream, startGuard } from '../core/guard.js';
+import { guardSettings, guardStatus, guardTarget, matchUpstream, startGuard } from '../core/guard.js';
 import { installUpdate, startUpdates, updateStatus } from './updater.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -576,8 +576,8 @@ function registerIpc() {
     };
     const apiKey = await keyFor(draft);
     const keyEnc = apiKey ? await seal(apiKey, '키') : undefined;
-    // 픽셀 가드를 거칠지. 가드는 아직 OpenAI 호환 방식만 받는다
-    const guard = kind === 'openai' && Boolean(draft.guard);
+    // 픽셀 가드를 거칠지
+    const guard = Boolean(draft.guard);
     const id = store.settings.profiles.some((p) => p.id === draft.id) ? draft.id : randomUUID();
     const profile = {
       id,
@@ -752,16 +752,16 @@ function registerIpc() {
 
   // 픽셀 가드: 켜져 있는지와 등록된 목적지를 알려 주고, 포트와 위치를 저장하고, 꺼져 있으면 켠다
   // baseUrl 을 주면 주소가 같은 목적지(match)를 함께 알려 준다
-  const guardView = async (baseUrl) => {
+  const guardView = async (baseUrl, kind = 'openai') => {
     const g = guardSettings(store.settings);
     const st = await guardStatus(g.port);
     let match = null;
     try {
-      if (st.on && baseUrl) match = matchUpstream(st, normalizeBaseUrl(baseUrl));
+      if (st.on && (baseUrl || kind === 'anthropic')) match = matchUpstream(st, guardTarget(kind, baseUrl ? normalizeBaseUrl(baseUrl) : ''));
     } catch { /* 주소를 입력하는 중이다 */ }
     return { ...g, ...st, match };
   };
-  handle('guard-status', (baseUrl) => guardView(typeof baseUrl === 'string' ? baseUrl : ''));
+  handle('guard-status', (q) => (typeof q === 'string' ? guardView(q) : guardView(typeof q?.baseUrl === 'string' ? q.baseUrl : '', q?.kind === 'anthropic' ? 'anthropic' : 'openai')));
   handle('guard-set', ({ port, path: target } = {}) => {
     const n = port === '' || port == null ? null : Number(port);
     if (n !== null && !(Number.isInteger(n) && n > 0 && n < 65536)) throw new Error('포트는 1에서 65535 사이의 숫자로 넣어 주세요.');

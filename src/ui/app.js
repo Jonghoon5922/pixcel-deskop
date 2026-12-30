@@ -1481,7 +1481,7 @@ const dlg = $('settings');
 let editing = null; // 고치는 중인 등록 정보. 새로 만들면 null
 let caps = null; // 지금 입력값으로 시험한 결과
 
-const draft = () => ({ id: editing?.id, kind: $('f-kind').value, baseUrl: $('f-url').value, apiKey: $('f-key').value, model: $('f-model').value.trim(), contextTokens: $('f-ctx').value, name: $('f-name').value, autoCompact: $('f-autocompact').checked, autoTitle: $('f-autotitle').checked, compactAt: $('f-compact-at').value, guard: $('f-kind').value !== 'anthropic' && $('f-guard').checked, caps });
+const draft = () => ({ id: editing?.id, kind: $('f-kind').value, baseUrl: $('f-url').value, apiKey: $('f-key').value, model: $('f-model').value.trim(), contextTokens: $('f-ctx').value, name: $('f-name').value, autoCompact: $('f-autocompact').checked, autoTitle: $('f-autotitle').checked, compactAt: $('f-compact-at').value, guard: $('f-guard').checked, caps });
 
 function result(text, kind = '') {
   $('result').hidden = !text;
@@ -1550,19 +1550,15 @@ async function guardNote() {
     $('guard-note').textContent = text;
     $('guard-note').classList.toggle('warn', bad);
   };
-  const claude = $('f-kind').value === 'anthropic';
-  box.disabled = claude;
-  if (claude) {
-    box.checked = false;
-    return show('픽셀 가드는 아직 OpenAI 호환 방식만 받습니다. Claude API 연결은 가드를 거치지 않습니다.');
-  }
   if (!box.checked) return show('');
   show('픽셀 가드를 확인하고 있습니다…');
-  const g = await ask('guardStatus', $('f-url').value).catch(() => ({ on: false, port: 4141 }));
+  const g = await ask('guardStatus', { baseUrl: $('f-url').value, kind: $('f-kind').value }).catch(() => ({ on: false, port: 4141 }));
   if (mine !== guardSeq || !box.checked) return;
   if (!g.on) return show(`픽셀 가드가 꺼져 있습니다(포트 ${g.port}). 보낼 때 켜 보고, 켜지 못하면 이 연결로는 보내지 않습니다.`, true);
   if (g.match) return show(`가드의 목적지 "${g.match.name}"(${g.match.zone === 'internal' ? '내부' : '외부'})로 보냅니다. 주소가 같은 목적지를 자동으로 고릅니다.`);
-  show('픽셀 가드에 이 서버 주소가 목적지로 등록되어 있지 않습니다. 가드의 "목적지"에 같은 주소를 등록해야 보낼 수 있습니다.', true);
+  show($('f-kind').value === 'anthropic'
+    ? '픽셀 가드에 이 서버 주소가 목적지로 등록되어 있지 않습니다. 가드의 "목적지"에 https://api.anthropic.com/v1 처럼 /v1 까지 적은 주소를 등록해야 보낼 수 있습니다.'
+    : '픽셀 가드에 이 서버 주소가 목적지로 등록되어 있지 않습니다. 가드의 "목적지"에 같은 주소를 등록해야 보낼 수 있습니다.', true);
 }
 $('f-guard').addEventListener('change', () => { stale(); guardNote(); });
 $('f-url').addEventListener('change', guardNote);
@@ -2125,7 +2121,7 @@ async function guardBadge() {
   const p = active();
   const mine = ++badgeSeq;
   if (!p?.guard) { badge.hidden = true; return; }
-  const g = await ask('guardStatus', p.baseUrl).catch(() => ({ on: false }));
+  const g = await ask('guardStatus', { baseUrl: p.baseUrl, kind: p.kind }).catch(() => ({ on: false }));
   if (mine !== badgeSeq) return;
   const [text, warn, tip] = !g.on ? ['가드 꺼짐', true, '픽셀 가드가 꺼져 있습니다. 보낼 때 켜 보고, 켜지 못하면 보내지 않습니다.']
     : !g.match ? ['가드에 주소 없음', true, '픽셀 가드에 이 연결의 서버 주소가 목적지로 등록되어 있지 않아서 보낼 수 없습니다.']
