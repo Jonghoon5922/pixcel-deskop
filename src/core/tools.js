@@ -473,10 +473,17 @@ const TOOLS = {
       command: str('실행할 명령'),
       timeout: { type: 'integer', description: '최대 실행 시간(초). 기본 120, 최대 600' },
     }, ['command']),
-    async run({ command, timeout = 120 }, { root, signal, maxChars = 12_000 }) {
+    async run({ command, timeout = 120 }, { root, signal, maxChars = 12_000, keep }) {
       const { realRoot } = await resolveIn(root, '');
       const secs = Math.min(Math.max(1, timeout), 600);
-      const r = await runShell(command, { cwd: realRoot, timeout: secs, signal });
+      // 명령이 바꾼 파일을 되돌릴 수 있게, 실행 전후의 폴더를 견준다(checkpoint.js). 실패해도 명령은 실행한다
+      const watched = await keep?.watch?.(realRoot).catch(() => null);
+      let r;
+      try {
+        r = await runShell(command, { cwd: realRoot, timeout: secs, signal });
+      } finally {
+        await watched?.().catch(() => {});
+      }
       const half = Math.floor(maxChars / 2);
       const tail = (t) => (t.length > half ? `[앞부분 ${t.length - half}자 생략]\n${t.slice(-half)}` : t);
       const parts = [`종료 코드: ${r.code}`];

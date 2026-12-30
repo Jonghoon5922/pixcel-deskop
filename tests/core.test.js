@@ -1946,3 +1946,60 @@ test('픽셀 가드: 주소가 같은 목적지를 찾아 가드로 보내고, �
     }
   });
 });
+
+test('파일 변경 되돌리기: 명령 실행이 고치고 만들고 지운 파일을 되돌리고, 건너뛰는 폴더와 큰 변경은 기록하지 않는다', async () => {
+  const { Workspace } = await import('../src/core/workspace.js');
+  const { WATCH } = await import('../src/core/checkpoint.js');
+  const dir = path.join(base, 'ws-undo-cmd');
+  const work = path.join(base, 'undo-cmd-work');
+  await fs.mkdir(path.join(work, 'sub'), { recursive: true });
+  await fs.mkdir(path.join(work, 'node_modules'), { recursive: true });
+  await fs.writeFile(path.join(work, 'a.txt'), '원래 a\n');
+  await fs.writeFile(path.join(work, 'sub', 'gone.txt'), '지워질 파일\n');
+  await fs.writeFile(path.join(work, 'keep.txt'), '그대로\n');
+  const read = (name) => fs.readFile(path.join(work, name), 'utf8').catch(() => null);
+  const node = (code) => `node -e "${code}"`;
+  let script = [];
+  await withLlm(() => script.shift() || { text: '끝' }, async (s) => {
+    const ws = new Workspace({ dir, app: 'pixel-cli' });
+    const profile = { id: 'p', name: 't', baseUrl: s.url, model: 'qwen-test', contextTokens: 32768, caps: CAPS };
+    const chat = { id: crypto.randomUUID(), title: '명령 되돌리기', messages: [], folder: work };
+    const turn = async (text, steps) => {
+      script = steps;
+      chat.messages.push({ role: 'user', content: text });
+      return ws.runTurn(chat, { profile, approve: async () => 'once' });
+    };
+
+    // 파일을 고치고, 만들고, 폴더째 지우고, node_modules 에도 쓴다
+    const one = await turn('명령으로 정리해 줘', [
+      { calls: [['run_command', { command: node("const fs=require('fs');fs.writeFileSync('a.txt','바뀐 a');fs.writeFileSync('made.txt','새 파일');fs.rmSync('sub',{recursive:true});fs.writeFileSync('node_modules/x.js','1')") }]] },
+      { text: '했습니다' },
+    ]);
+    assert.equal(one.status, 'done');
+    assert.deepEqual([...one.changes[0].files].sort(), ['a.txt', 'made.txt', 'sub/gone.txt']);
+    assert.ok(chat.changes.every((c) => c.by === 'command'));
+    assert.deepEqual([await read('a.txt'), await read('made.txt'), await read('sub/gone.txt')], ['바뀐 a', '새 파일', null]);
+
+    // 아무것도 바꾸지 않는 명령은 기록을 남기지 않는다
+    const two = await turn('목록만 보여 줘', [{ calls: [['run_command', { command: node("console.log(require('fs').readdirSync('.').length)") }]] }, { text: '봤습니다' }]);
+    assert.deepEqual(two.changes.map((c) => c.turn), [0]);
+
+    const r = await ws.undoChanges(chat, 0);
+    assert.deepEqual([...r.restored].sort(), ['a.txt', 'made.txt', 'sub/gone.txt']);
+    assert.deepEqual(r.skipped, []);
+    assert.deepEqual([await read('a.txt'), await read('made.txt'), await read('sub/gone.txt'), await read('keep.txt')], ['원래 a\n', null, '지워질 파일\n', '그대로\n']);
+    assert.equal(await read('node_modules/x.js'), '1', '건너뛰는 폴더는 건드리지 않는다');
+
+    // 지운 파일을 사용자가 다시 만들었으면 덮어쓰지 않는다
+    await turn('지워 줘', [{ calls: [['run_command', { command: node("require('fs').rmSync('keep.txt')") }]] }, { text: '지웠습니다' }]);
+    await fs.writeFile(path.join(work, 'keep.txt'), '사용자가 다시 씀\n');
+    const again = await ws.undoChanges(chat, 2);
+    assert.deepEqual(again, { restored: [], skipped: [{ rel: 'keep.txt', why: '그 뒤에 파일이 다시 생겼습니다' }] });
+    assert.equal(await read('keep.txt'), '사용자가 다시 씀\n');
+
+    // 파일을 아주 많이 만드는 명령은 기록하지 않는다
+    const before = (chat.changes || []).length;
+    await turn('많이 만들어 줘', [{ calls: [['run_command', { command: node(`const fs=require('fs');fs.mkdirSync('gen');for(let i=0;i<${WATCH.changes + 5};i++)fs.writeFileSync('gen/'+i+'.txt','x')`) }]] }, { text: '만들었습니다' }]);
+    assert.equal((chat.changes || []).length, before);
+  });
+});
