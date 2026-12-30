@@ -779,7 +779,7 @@ async function main(argv) {
     out(`\n  ${soft('끝내려면 Ctrl+C 를 한 번 더 누르거나 /exit 를 입력하세요.')}\n`);
     rl.prompt();
   });
-  out(welcome({ version: VERSION, profile: profile.name, model: profile.model, folder: session.chat.folder, resumed: picked.isNew ? '' : session.chat.title }));
+  out(welcome({ version: VERSION, profile: profile.name, model: profile.model, folder: session.chat.folder, resumed: picked.isNew ? '' : session.chat.title, guard: ws.guardOf(profile) }));
   const tty = Boolean(process.stdin.isTTY && process.stdout.isTTY);
   /** 입력한 줄이 화면에서 차지한 줄 수 */
   const rowsOf = (lines) => lines.reduce((n, l) => n + Math.max(1, Math.ceil((2 + width(l)) / (process.stdout.columns || 80))), 0);
@@ -928,12 +928,12 @@ async function main(argv) {
     if (t === '/model' || t.startsWith('/model ')) {
       const name = t.slice(6).trim();
       if (!name) {
-        out(ws.settings.profiles.map((p) => `  ${p.id === session.profile.id ? color('beanie', '●') : ' '} ${p.name} ${soft(`(${p.model})`)}`).join('\n') + '\n\n');
+        out(ws.settings.profiles.map((p) => `  ${p.id === session.profile.id ? color('beanie', '●') : ' '} ${p.name} ${soft(`(${p.model})${ws.guardOf(p) ? ' · 가드 경유' : ''}`)}`).join('\n') + '\n\n');
         continue;
       }
       try {
         session.profile = pickProfile(ws, name);
-        out(`  ${color('beanie', '●')} ${soft(`이제 ${session.profile.name} (${session.profile.model}) 로 답합니다.`)}\n\n`);
+        out(`  ${color('beanie', '●')} ${soft(`이제 ${session.profile.name} (${session.profile.model}) 로 답합니다.${ws.guardOf(session.profile) ? ' 픽셀 가드를 거칩니다.' : ''}`)}\n\n`);
       } catch (e) {
         out(`  ${color('bad', `✕ ${e.message}`)}\n\n`);
       }

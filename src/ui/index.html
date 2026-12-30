@@ -24,6 +24,7 @@
       <button id="folder" class="folder"></button>
       <button id="folder-off" class="quiet" hidden>폴더 닫기</button>
       <span id="usage" class="usage"></span>
+      <span id="guard-badge" class="guard-badge" hidden></span>
       <select id="model-pick" class="model-pick" title="답할 LLM 연결. 대화 도중에 바꾸면 다음 질문부터 적용됩니다" aria-label="답할 LLM 연결" hidden></select>
       <button id="compact" class="quiet" title="앞의 대화를 요약해 모델의 문맥을 비웁니다. 화면의 대화는 그대로 남습니다." hidden>대화 요약</button>
       <button id="export" class="quiet" title="이 대화를 Markdown 파일로 저장합니다" hidden>내보내기</button>
@@ -99,11 +100,7 @@
 
       <label class="check title-check" title="첫 답이 끝나면 모델이 대화에 짧은 제목을 붙입니다. 직접 붙인 이름은 바꾸지 않습니다"><input id="f-autotitle" type="checkbox" checked> <span>대화 제목 자동으로 짓기</span></label>
 
-      <label for="f-guard">픽셀 가드 <small>보안 게이트웨이</small></label>
-      <div class="row">
-        <select id="f-guard"><option value="">거치지 않음</option></select>
-        <button type="button" id="guard-refresh" class="btn">다시 확인</button>
-      </div>
+      <label class="check title-check" title="이 연결의 요청을 픽셀 가드(보안 게이트웨이)로 보냅니다. 가드에 같은 서버 주소가 목적지로 등록되어 있어야 합니다"><input id="f-guard" type="checkbox"> <span>픽셀 가드 거치기</span></label>
       <p id="guard-note" class="note" hidden></p>
 
       <div id="result" class="result" role="status" hidden></div>
@@ -136,7 +133,7 @@
       </div>
       <div>
         <label for="guard-path">위치 <small>실행 파일이나 소스 폴더</small></label>
-        <input id="guard-path" spellcheck="false" placeholder="예: C:\project\pixel-guard">
+        <input id="guard-path" spellcheck="false" placeholder="비워 두면 설치한 가드를 찾습니다">
       </div>
     </div>
     <div class="actions">

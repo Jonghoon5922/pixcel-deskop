@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { Store } from './store.js';
-import { findProfile } from './llm.js';
+import { findProfile, normalizeBaseUrl } from './llm.js';
 import { runAgent } from './agent.js';
 import { createClient } from './anthropic.js';
 import { McpServer, McpError, toolset } from './mcp.js';
@@ -88,30 +88,30 @@ export class Workspace {
     }
   }
 
-  /** 픽셀 가드를 거치는 연결이면 가드에 등록한 목적지 이름을 돌려준다(가드는 아직 OpenAI 호환 방식만 받는다) */
+  /** 픽셀 가드를 거치는 연결인지(가드는 아직 OpenAI 호환 방식만 받는다) */
   guardOf(p) {
-    return p?.guard && p.kind !== 'anthropic' ? String(p.guard) : '';
+    return Boolean(p?.guard) && p.kind !== 'anthropic';
   }
 
-  /** 가드를 거치는 연결이면 요청을 실제 주소 대신 가드의 주소로 보낸다. API 키는 가드가 목적지로 전달한다 */
+  /**
+   * 가드를 거치는 연결이면 요청마다 가드가 켜져 있는지 확인하고, 서버 주소가 같은 목적지를 가드에서 찾아 그 주소로 보낸다.
+   * 꺼져 있으면 켠다. 켜지 못하거나 같은 주소의 목적지가 없으면 보내지 않는다. API 키는 가드가 목적지로 전달한다
+   */
   clientFor(p, apiKey, idleMs) {
-    const via = this.guardOf(p);
-    if (!via) return createClient({ kind: p.kind, baseUrl: p.baseUrl, model: p.model, apiKey, fetch: this.fetch, idleMs });
-    const baseUrl = guardBaseUrl(guardSettings(this.settings).port, via);
-    return createClient({ kind: p.kind, baseUrl, model: p.model, apiKey, fetch: this.fetch, idleMs, headers: { 'X-Pixel-Client': this.app }, guard: true });
-  }
-
-  /** 가드를 거치는 연결이면 가드가 켜져 있고 목적지가 있는지 확인한다. 꺼져 있으면 켠다. 안 되면 오류를 던져서 보내지 않는다 */
-  async guardReady(p) {
-    const via = this.guardOf(p);
-    if (via) await ensureGuard({ ...guardSettings(this.settings), name: via, ...this.guardOpts });
+    if (!this.guardOf(p)) return createClient({ kind: p.kind, baseUrl: p.baseUrl, model: p.model, apiKey, fetch: this.fetch, idleMs });
+    const baseUrl = normalizeBaseUrl(p.baseUrl);
+    const route = async () => {
+      const g = guardSettings(this.settings);
+      const st = await ensureGuard({ port: g.port, path: g.path, baseUrl, ...this.guardOpts });
+      return guardBaseUrl(g.port, st.upstream.name);
+    };
+    return createClient({ kind: p.kind, baseUrl, model: p.model, apiKey, fetch: this.fetch, idleMs, headers: { 'X-Pixel-Client': this.app }, route });
   }
 
   /** 하위 에이전트가 model 로 고른 연결 */
   async modelFor(name) {
     const p = this.profileNamed(name);
     if (!p) return null;
-    await this.guardReady(p);
     return { client: this.clientFor(p, await this.decryptKey(p)), caps: p.caps || {}, contextTokens: p.contextTokens, name: p.name };
   }
 
@@ -424,11 +424,12 @@ export class Workspace {
         prompt._skillText = await skillBody(picked, slash.args);
         on({ type: 'skill', name: picked.name });
       }
-      await this.guardReady(profile);
       const client = this.clientFor(profile, await this.decryptKey(profile));
       // 어느 연결이 쓴 답인지 남긴다(대화 도중 연결을 바꿀 수 있다)
       const tagged = (e) => {
         if (e.type === 'message' && e.message.role === 'assistant') e.message._model = profile.name || profile.model;
+        // 가드를 거친 답에는 가드의 기록 번호를 남긴다. 가드가 내부 모델로 돌렸으면 그 목적지 이름도 남긴다
+        if (e.type === 'message' && e.message.role === 'assistant' && client.last) e.message._guard = { ...client.last };
         on(e);
       };
       await this.compact(chat, { profile, client, signal, on, hook, trigger: 'auto' });
@@ -503,7 +504,6 @@ export class Workspace {
     }
     on({ type: 'compact', phase: 'start', trigger });
     try {
-      if (!client) await this.guardReady(profile);
       const r = await compactChat(chat, { client: client || this.clientFor(profile, await this.decryptKey(profile)), caps: profile?.caps || {}, contextTokens: tokens, signal, force: true, focus });
       if (r) {
         this.store.save(chat);

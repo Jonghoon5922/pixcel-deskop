@@ -42,11 +42,11 @@ function errorText(body) {
   }
 }
 
-function httpError(status, body) {
-  // 픽셀 가드가 스스로 낸 오류(차단, 목적지 없음 등)는 가드의 안내를 그대로 보여 준다
+function httpError(status, body, guardId = '') {
+  // 픽셀 가드가 스스로 낸 오류(차단, 목적지 없음 등)는 가드의 안내를 그대로 보여 준다. 기록 번호로 가드의 기록에서 찾을 수 있다
   try {
     const err = JSON.parse(body).error;
-    if (err?.type === 'pixel_guard_error' && typeof err.message === 'string') return new LlmError('guard', err.message);
+    if (err?.type === 'pixel_guard_error' && typeof err.message === 'string') return new LlmError('guard', `${err.message}${guardId ? `\n가드 기록 번호: ${guardId}` : ''}`);
   } catch { /* 가드의 오류가 아니다 */ }
   const detail = errorText(body).replace(/\s+/g, ' ').trim().slice(0, 400);
   const tail = detail ? `\n서버 응답: ${detail}` : '';
@@ -124,11 +124,16 @@ async function* sseData(body) {
 }
 
 export class LlmClient {
-  /** headers: 요청마다 덧붙일 헤더. guard: 픽셀 가드를 거치는 연결인지(연결 오류의 안내가 달라진다) */
-  constructor({ baseUrl, model, apiKey, fetch = globalThis.fetch, idleMs = 180_000, headers = null, guard = false }) {
+  /**
+   * headers: 요청마다 덧붙일 헤더
+   * route: 픽셀 가드를 거치는 연결에서, 요청마다 보낼 주소를 정하는 함수. 가드로 보낼 수 없으면 오류를 던져서 보내지 않는다
+   */
+  constructor({ baseUrl, model, apiKey, fetch = globalThis.fetch, idleMs = 180_000, headers = null, route = null }) {
     this.baseUrl = normalizeBaseUrl(baseUrl);
     this.headers = headers;
-    this.guard = guard;
+    this.route = route;
+    this.guard = Boolean(route);
+    this.last = null; // 가드를 거친 마지막 응답: { id, rerouted }
     this.model = model;
     this.apiKey = apiKey;
     this.fetch = fetch;
@@ -137,6 +142,7 @@ export class LlmClient {
 
   /** 응답이 idleMs 동안 멈추면 끊는다. use(res, touch) 안에서 조각을 받을 때마다 touch 를 부른다 */
   async #request(path, init, signal, use) {
+    if (this.route) this.baseUrl = await this.route();
     const ctl = new AbortController();
     let timedOut = false;
     let timer;
@@ -154,7 +160,9 @@ export class LlmClient {
       // 리다이렉트를 따라가면 대화와 키가 등록하지 않은 서버로 갈 수 있다
       const fetch = this.fetch;
       const res = await fetch(/^https?:/.test(path) ? path : this.baseUrl + path, { ...init, headers, signal: ctl.signal, redirect: 'error' });
-      if (!res.ok) throw httpError(res.status, await res.text());
+      const guardId = this.guard ? res.headers.get('x-pixel-guard-id') || '' : '';
+      if (guardId) this.last = { id: guardId, rerouted: res.headers.get('x-pixel-guard-rerouted') || '' };
+      if (!res.ok) throw httpError(res.status, await res.text(), guardId);
       return await use(res, touch);
     } catch (e) {
       if (signal?.aborted) throw new DOMException('취소됨', 'AbortError');

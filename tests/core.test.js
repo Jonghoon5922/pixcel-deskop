@@ -1810,59 +1810,86 @@ test('계획 먼저 보기: 읽기 도구만 주고 계획을 내게 하며, 다
 
 // ---------- 픽셀 가드 ----------
 
-test('픽셀 가드: 가드를 거치는 연결은 가드의 주소로 보내고, 가드가 없으면 실제 주소로 보내지 않는다', async () => {
+test('픽셀 가드: 주소가 같은 목적지를 찾아 가드로 보내고, 가드가 없거나 주소가 다르면 실제 주소로 보내지 않는다', async () => {
   const { Workspace } = await import('../src/core/workspace.js');
   const { fakeGuard } = await import('./fake-guard.js');
-  const { guardBaseUrl, guardCommand, guardName, guardSettings, guardStatus } = await import('../src/core/guard.js');
+  const { findGuard, guardBaseUrl, guardCommand, guardSettings, guardStatus, matchUpstream, sameBase } = await import('../src/core/guard.js');
 
-  assert.deepEqual(guardSettings({}), { port: 4141, path: '' });
-  assert.deepEqual(guardSettings({ guard: { port: 99999, path: ' C:\\g ' } }), { port: 4141, path: 'C:\\g' });
+  assert.deepEqual(guardSettings({}, { PIXEL_GUARD_APP: '' }), { port: 4141, path: '', set: '' });
+  assert.deepEqual(guardSettings({ guard: { port: 99999, path: ' C:\\g ' } }, {}), { port: 4141, path: 'C:\\g', set: 'C:\\g' });
   assert.equal(guardBaseUrl(4141, '5090'), 'http://127.0.0.1:4141/u/5090/v1');
-  assert.equal(guardName(' my-llm.1 '), 'my-llm.1');
-  assert.throws(() => guardName('a/b'), /영문자/);
   assert.equal(guardCommand(path.join(base, 'no-guard')), null, '없는 위치에서는 켜지 않는다');
+  assert.ok(sameBase('https://LLM.example.com/v1/', 'https://llm.example.com/v1'), '끝의 / 와 호스트의 대소문자는 무시한다');
+  assert.ok(!sameBase('https://llm.example.com/v1', 'https://llm.example.com:8443/v1'));
+  assert.ok(!sameBase('https://llm.example.com/v1', 'https://llm.example.com/api/v1'));
+  assert.ok(!sameBase('http://llm.example.com/v1', 'https://llm.example.com/v1'));
+  assert.equal(matchUpstream({ upstreams: [{ name: 'a', baseUrl: '' }, { name: 'b', baseUrl: 'http://x/v1' }] }, 'http://x/v1').name, 'b');
+
+  // 설치한 가드를 찾는다: 사용자 계정의 Programs 폴더
+  const local = path.join(base, 'local');
+  await fs.mkdir(path.join(local, 'Programs', 'pixel-guard'), { recursive: true });
+  const exe = path.join(local, 'Programs', 'pixel-guard', 'Pixel Guard.exe');
+  await fs.writeFile(exe, '');
+  if (process.platform === 'win32') {
+    assert.equal(findGuard({ LOCALAPPDATA: local }), exe);
+    assert.deepEqual(guardSettings({}, { LOCALAPPDATA: local }), { port: 4141, path: exe, set: '' });
+    assert.deepEqual(guardCommand(exe), { cmd: exe, args: ['--hidden'], cwd: path.dirname(exe) });
+  }
+  assert.equal(findGuard({ LOCALAPPDATA: local, PIXEL_GUARD_APP: '' }), '', '빈 값이면 찾지 않는다');
 
   await withLlm((body) => ({ text: `답: ${body.messages.at(-1).content}` }), async (s) => {
-    const guard = await fakeGuard({ main: `${s.url}/v1` });
+    const guard = await fakeGuard({ other: 'http://127.0.0.1:9/v1', main: `${s.url}/v1` });
     const ws = new Workspace({ dir: path.join(base, 'ws-guard'), app: 'pixel-cli' });
     ws.settings.guard = { port: guard.port };
     ws.guardOpts = { waitMs: 300, launch: () => false };
-    const profile = { id: 'p', name: 't', kind: 'openai', baseUrl: s.url, model: 'qwen-test', contextTokens: 32768, caps: CAPS, guard: 'main' };
-    const run = async (p, text) => ws.runTurn({ id: crypto.randomUUID(), title: '가드', messages: [{ role: 'user', content: text }] }, { profile: p });
+    const profile = { id: 'p', name: 't', kind: 'openai', baseUrl: s.url, model: 'qwen-test', contextTokens: 32768, caps: CAPS, guard: true };
+    const run = async (p, text) => {
+      const chat = { id: crypto.randomUUID(), title: '가드', messages: [{ role: 'user', content: text }] };
+      return { ...(await ws.runTurn(chat, { profile: p })), chat };
+    };
     try {
       const st = await guardStatus(guard.port);
       assert.equal(st.on, true);
-      assert.deepEqual(st.upstreams, [{ name: 'main', zone: 'internal' }]);
+      assert.deepEqual(st.upstreams[1], { name: 'main', zone: 'internal', baseUrl: `${s.url}/v1` });
 
-      // 가드를 거쳐서 답을 받는다. 클라이언트 이름을 알리고, 키는 가드가 목적지로 전달한다
+      // 주소가 같은 목적지를 골라 가드를 거친다. 클라이언트 이름을 알리고, 키는 가드가 목적지로 전달한다
       const client = ws.clientFor(profile, 'sk-test');
-      assert.equal(client.baseUrl, `http://127.0.0.1:${guard.port}/u/main/v1`);
       assert.equal((await client.chat({ messages: ask('안녕') })).text, '답: 안녕');
+      assert.equal(client.baseUrl, `http://127.0.0.1:${guard.port}/u/main/v1`);
       assert.deepEqual(guard.seen.at(-1), { upstream: 'main', path: '/v1/chat/completions', client: 'pixel-cli', auth: 'Bearer sk-test' });
       assert.equal(s.requests.at(-1).auth, 'Bearer sk-test');
+      assert.match(client.last.id, /^rec-/);
       assert.equal((await client.listModels())[0].id, 'qwen-test');
 
+      // 답에 가드의 기록 번호를 남기고, 모델에는 보내지 않는다
       const ok = await run(profile, '가드로 보내 줘');
       assert.equal(ok.status, 'done');
-      assert.equal(guard.seen.at(-1).client, 'pixel-cli');
+      assert.match(ok.chat.messages.at(-1)._guard.id, /^rec-/);
+      assert.equal(ok.chat.messages.at(-1)._guard.rerouted, '');
+      assert.equal((await run(profile, '내부로돌려 시험')).chat.messages.at(-1)._guard.rerouted, 'inner', '가드가 내부 모델로 돌린 답을 표시한다');
+      assert.ok(!JSON.stringify(s.requests.at(-1).body).includes('_guard'));
 
-      // 가드가 차단하면 가드의 안내를 그대로 보여 주고, 모델에는 가지 않는다
+      // 가드가 차단하면 가드의 안내와 기록 번호를 보여 주고, 모델에는 가지 않는다
       const before = s.requests.length;
       const blocked = await run(profile, '차단어가 든 질문');
       assert.equal(blocked.status, 'error');
       assert.equal(blocked.kind, 'guard');
       assert.match(blocked.error, /픽셀 가드가 이 요청을 차단했습니다/);
+      assert.match(blocked.error, /가드 기록 번호: rec-\d+/);
       assert.equal(s.requests.length, before);
 
-      // 가드에 없는 목적지는 보내기 전에 알린다
-      const missing = await run({ ...profile, guard: 'nope' }, '보내 줘');
+      // 서버 주소가 가드에 없으면 보내지 않는다. 주소가 다른 목적지로 키가 가지 않게 한다
+      const seen = guard.seen.length;
+      const missing = await run({ ...profile, baseUrl: 'http://127.0.0.1:7/v1' }, '보내 줘');
       assert.equal(missing.kind, 'guard');
-      assert.match(missing.error, /목적지 "nope"/);
-      assert.match(missing.error, /main/);
+      assert.match(missing.error, /서버 주소\(http:\/\/127\.0\.0\.1:7\/v1\)가 목적지로 등록되어 있지 않습니다/);
+      assert.equal(guard.seen.length, seen);
 
-      // Claude API 연결과 가드를 고르지 않은 연결은 가드를 거치지 않는다
-      assert.equal(ws.guardOf({ ...profile, kind: 'anthropic' }), '');
-      assert.equal(ws.clientFor({ ...profile, guard: '' }, '').baseUrl, `${s.url}/v1`);
+      // Claude API 연결과 가드를 켜지 않은 연결은 가드를 거치지 않는다
+      assert.equal(ws.guardOf({ ...profile, kind: 'anthropic' }), false);
+      const plain = ws.clientFor({ ...profile, guard: false }, '');
+      assert.equal(plain.route, null);
+      assert.equal(plain.baseUrl, `${s.url}/v1`);
     } finally {
       await guard.close();
     }
@@ -1877,7 +1904,6 @@ test('픽셀 가드: 가드를 거치는 연결은 가드의 주소로 보내고
     assert.match(off.error, /픽셀 가드가 꺼져 있습니다/);
     assert.equal(launched, 1);
     assert.equal(s.requests.length, count, '가드 없이 실제 주소로 보내지 않는다');
-    await assert.rejects(ws.clientFor(profile, '').chat({ messages: ask('직접') }), (e) => e.kind === 'guard' && /픽셀 가드에 연결할 수 없습니다/.test(e.message));
 
     // 켜는 데 성공하면 켜질 때까지 기다렸다가 보낸다
     let late;
@@ -1887,6 +1913,18 @@ test('픽셀 가드: 가드를 거치는 연결은 가드의 주소로 보내고
       assert.equal(late.seen.length, 1);
     } finally {
       await late?.close();
+    }
+
+    // 주소를 알려 주지 않는 예전 가드로는 보내지 않는다
+    const old = await fakeGuard({ main: `${s.url}/v1` }, { baseUrls: false });
+    try {
+      ws.settings.guard = { port: old.port };
+      const r = await run(profile, '예전 가드');
+      assert.equal(r.kind, 'guard');
+      assert.match(r.error, /최신 판으로 바꿔 주세요/);
+      assert.equal(old.seen.length, 0);
+    } finally {
+      await old.close();
     }
 
     // 그 포트를 다른 프로그램이 쓰고 있으면 가드로 보지 않는다

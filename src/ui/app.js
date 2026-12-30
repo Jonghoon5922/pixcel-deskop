@@ -374,6 +374,11 @@ function finishAnswer(m, box) {
   if (m._plan) tail.append(el('span', 'plan-mark', '계획'));
   // 연결이 여러 개면 어느 연결이 쓴 답인지 보인다
   if (m._model && state.profiles.length > 1) tail.append(el('span', 'by', m._model));
+  if (m._guard?.id) {
+    const g = el('span', 'by guard-by', m._guard.rerouted ? `가드가 내부 모델(${m._guard.rerouted})로 돌림` : '가드 경유');
+    g.title = `픽셀 가드의 기록 번호: ${m._guard.id}`;
+    tail.append(g);
+  }
   if (m._stopped) tail.append(el('span', '', '여기서 멈췄습니다'));
   if (m._truncated) tail.append(el('span', '', '서버의 출력 길이 제한으로 잘렸습니다'));
   append(tail);
@@ -909,6 +914,7 @@ function renderChrome() {
   if (state.hookCount) parts.push(`훅 ${state.hookCount}개`);
   tools.replaceChildren(el('b', '', '도구와 훅'), el('span', '', parts.join(' · ') || '눌러서 추가하기'));
 
+  guardBadge();
   const p = active();
   const server = $('server');
   server.replaceChildren(el('b', '', p ? p.name : 'LLM 연결 안 됨'));
@@ -1475,7 +1481,7 @@ const dlg = $('settings');
 let editing = null; // 고치는 중인 등록 정보. 새로 만들면 null
 let caps = null; // 지금 입력값으로 시험한 결과
 
-const draft = () => ({ id: editing?.id, kind: $('f-kind').value, baseUrl: $('f-url').value, apiKey: $('f-key').value, model: $('f-model').value.trim(), contextTokens: $('f-ctx').value, name: $('f-name').value, autoCompact: $('f-autocompact').checked, autoTitle: $('f-autotitle').checked, compactAt: $('f-compact-at').value, guard: $('f-kind').value === 'anthropic' ? '' : $('f-guard').value, caps });
+const draft = () => ({ id: editing?.id, kind: $('f-kind').value, baseUrl: $('f-url').value, apiKey: $('f-key').value, model: $('f-model').value.trim(), contextTokens: $('f-ctx').value, name: $('f-name').value, autoCompact: $('f-autocompact').checked, autoTitle: $('f-autotitle').checked, compactAt: $('f-compact-at').value, guard: $('f-kind').value !== 'anthropic' && $('f-guard').checked, caps });
 
 function result(text, kind = '') {
   $('result').hidden = !text;
@@ -1518,7 +1524,8 @@ function fill(p) {
   $('f-compact-at').value = p?.compactAt || '';
   $('f-compact-at').disabled = !$('f-autocompact').checked;
   $('model-list').replaceChildren();
-  guardPick(p?.guard || '');
+  $('f-guard').checked = Boolean(p?.guard);
+  guardNote();
   $('delete-profile').hidden = !p;
   showCaps(caps);
   urlNote();
@@ -1533,31 +1540,32 @@ function fill(p) {
   }
 }
 
-// 픽셀 가드에 등록된 목적지를 불러와 고르게 한다. 가드가 꺼져 있어도 저장해 둔 이름은 남긴다
+// 픽셀 가드 거치기: 가드에 서버 주소가 같은 목적지가 있는지 확인해서 알려 준다. 목적지는 주소로 자동으로 정해진다
 let guardSeq = 0;
-async function guardPick(want = $('f-guard').value) {
-  const sel = $('f-guard');
+async function guardNote() {
+  const box = $('f-guard');
   const mine = ++guardSeq;
-  const show = (names, note) => {
-    const list = want && !names.some((n) => n.name === want) ? [...names, { name: want, missing: true }] : names;
-    sel.replaceChildren(Object.assign(el('option', '', '거치지 않음'), { value: '' }), ...list.map((u) => Object.assign(el('option', '', u.missing ? `${u.name} (가드에서 확인되지 않음)` : `${u.name} · ${u.zone === 'internal' ? '내부' : '외부'}`), { value: u.name })));
-    sel.value = want;
-    const claude = $('f-kind').value === 'anthropic';
-    sel.disabled = claude;
-    $('guard-refresh').disabled = claude;
-    const text = claude ? '픽셀 가드는 아직 OpenAI 호환 방식만 받습니다. Claude API 연결은 가드를 거치지 않습니다.' : note;
+  const show = (text, bad = false) => {
     $('guard-note').hidden = !text;
     $('guard-note').textContent = text;
+    $('guard-note').classList.toggle('warn', bad);
   };
-  show([], '');
-  const g = await ask('guardStatus').catch(() => ({ on: false }));
-  if (mine !== guardSeq) return;
-  if (!g.on) return show([], want ? `픽셀 가드가 꺼져 있습니다(포트 ${g.port}). 보낼 때 켜 보고, 켜지 못하면 이 연결로는 보내지 않습니다.` : `픽셀 가드가 꺼져 있습니다(포트 ${g.port}). 켠 뒤 "다시 확인"을 누르면 등록된 목적지를 고를 수 있습니다.`);
-  const missing = want && !g.upstreams.some((u) => u.name === want);
-  show(g.upstreams, missing ? `픽셀 가드에 "${want}" 목적지가 없습니다. 가드의 "목적지"에 등록하거나 다른 목적지를 골라 주세요.` : g.upstreams.length ? (want ? '이 연결의 요청은 픽셀 가드를 거쳐 고른 목적지로 갑니다. 목적지의 주소가 위의 서버 주소와 같은지 가드에서 확인해 주세요.' : '') : '픽셀 가드에 등록된 목적지가 없습니다. 가드의 "목적지"에서 LLM 주소를 먼저 등록해 주세요.');
+  const claude = $('f-kind').value === 'anthropic';
+  box.disabled = claude;
+  if (claude) {
+    box.checked = false;
+    return show('픽셀 가드는 아직 OpenAI 호환 방식만 받습니다. Claude API 연결은 가드를 거치지 않습니다.');
+  }
+  if (!box.checked) return show('');
+  show('픽셀 가드를 확인하고 있습니다…');
+  const g = await ask('guardStatus', $('f-url').value).catch(() => ({ on: false, port: 4141 }));
+  if (mine !== guardSeq || !box.checked) return;
+  if (!g.on) return show(`픽셀 가드가 꺼져 있습니다(포트 ${g.port}). 보낼 때 켜 보고, 켜지 못하면 이 연결로는 보내지 않습니다.`, true);
+  if (g.match) return show(`가드의 목적지 "${g.match.name}"(${g.match.zone === 'internal' ? '내부' : '외부'})로 보냅니다. 주소가 같은 목적지를 자동으로 고릅니다.`);
+  show('픽셀 가드에 이 서버 주소가 목적지로 등록되어 있지 않습니다. 가드의 "목적지"에 같은 주소를 등록해야 보낼 수 있습니다.', true);
 }
-$('guard-refresh').onclick = () => guardPick();
-$('f-guard').addEventListener('change', () => { stale(); guardPick(); });
+$('f-guard').addEventListener('change', () => { stale(); guardNote(); });
+$('f-url').addEventListener('change', guardNote);
 
 // API 형식에 맞게 입력 칸의 안내를 바꾼다
 function kindNote() {
@@ -1565,7 +1573,7 @@ function kindNote() {
   $('f-url').placeholder = claude ? 'https://api.anthropic.com' : 'http://192.168.0.10:8000/v1';
   $('f-model').placeholder = claude ? '예: claude-opus-5-5' : '서버에 등록된 모델명';
 }
-$('f-kind').addEventListener('change', () => { kindNote(); stale(); guardPick(); });
+$('f-kind').addEventListener('change', () => { kindNote(); stale(); guardNote(); });
 
 // 서버 종류를 누르면 API 형식과 주소를 채운다. OpenAI 호환은 주소 뒤의 /v1 까지가 기본 주소다
 const PRESETS = [
@@ -2110,13 +2118,35 @@ $('skill-claude').onchange = async () => {
 $('skill-open').onclick = () => ask('skillOpen').catch((e) => mcpPreview(e.message, 'bad'));
 $('agent-open').onclick = () => ask('skillOpen', 'agents').catch((e) => mcpPreview(e.message, 'bad'));
 
+// 지금 연결이 가드를 거치면 창 위쪽에 가드의 상태를 보인다
+let badgeSeq = 0;
+async function guardBadge() {
+  const badge = $('guard-badge');
+  const p = active();
+  const mine = ++badgeSeq;
+  if (!p?.guard) { badge.hidden = true; return; }
+  const g = await ask('guardStatus', p.baseUrl).catch(() => ({ on: false }));
+  if (mine !== badgeSeq) return;
+  const [text, warn, tip] = !g.on ? ['가드 꺼짐', true, '픽셀 가드가 꺼져 있습니다. 보낼 때 켜 보고, 켜지 못하면 보내지 않습니다.']
+    : !g.match ? ['가드에 주소 없음', true, '픽셀 가드에 이 연결의 서버 주소가 목적지로 등록되어 있지 않아서 보낼 수 없습니다.']
+      : g.paused ? ['가드 일시 중지', true, '픽셀 가드가 일시 중지 상태입니다. 기록만 하고 가리기와 차단은 하지 않습니다.']
+        : ['가드 경유', false, `이 연결의 요청은 픽셀 가드의 목적지 "${g.match.name}"(${g.match.zone === 'internal' ? '내부' : '외부'})로 갑니다.`];
+  badge.hidden = false;
+  badge.textContent = text;
+  badge.title = tip;
+  badge.classList.toggle('warn', warn);
+}
+window.addEventListener('focus', guardBadge);
+
 // 도구 창의 픽셀 가드 절: 상태, 포트, 위치
 function showGuard(g, note = '') {
   $('guard-port').value = g.port === 4141 ? '' : g.port;
-  $('guard-path').value = g.path || '';
+  $('guard-path').value = g.set || '';
+  $('guard-path').placeholder = g.path && !g.set ? `찾은 가드: ${g.path}` : '비워 두면 설치한 가드를 찾습니다';
   const base = g.on ? `켜져 있습니다 · ${g.version}${g.paused ? ' · 일시 중지(기록만 함)' : ''} · 목적지: ${g.upstreams.map((u) => u.name).join(', ') || '없음'}` : `꺼져 있습니다 (포트 ${g.port})`;
   $('guard-state').textContent = note ? `${base}\n${note}` : base;
   $('guard-start').hidden = g.on;
+  guardBadge();
 }
 const guardAct = (fn) => async () => {
   try {

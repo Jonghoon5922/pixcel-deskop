@@ -17,7 +17,7 @@ import { AGENT_TOOL_GROUPS, removeAgent, saveAgent, scanAgents } from '../core/s
 import { shimText, userPath } from '../core/userpath.js';
 import { describe as describeSchedule, nextRun, normalizeSchedule, ScheduleError, taskXml } from '../core/schedule.js';
 import * as winTasks from '../core/winTasks.js';
-import { guardName, guardSettings, guardStatus, startGuard } from '../core/guard.js';
+import { guardSettings, guardStatus, matchUpstream, startGuard } from '../core/guard.js';
 import { installUpdate, startUpdates, updateStatus } from './updater.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -553,13 +553,9 @@ function registerIpc() {
     return installUpdate(shutdown);
   });
 
-  handle('models', async (draft) => {
-    await ws.guardReady(draft);
-    return clientFor({ ...draft, model: '' }, await keyFor(draft), 15_000).listModels();
-  });
+  handle('models', async (draft) => clientFor({ ...draft, model: '' }, await keyFor(draft), 15_000).listModels());
 
   handle('probe', async (draft) => {
-    await ws.guardReady(draft);
     const client = clientFor(draft, await keyFor(draft), 120_000);
     if (!client.model) throw new Error('모델명을 넣어 주세요.');
     return probe(client);
@@ -580,8 +576,8 @@ function registerIpc() {
     };
     const apiKey = await keyFor(draft);
     const keyEnc = apiKey ? await seal(apiKey, '키') : undefined;
-    // 픽셀 가드에 등록한 목적지 이름. 비어 있으면 가드를 거치지 않는다. 가드는 아직 OpenAI 호환 방식만 받는다
-    const guard = kind === 'openai' ? guardName(draft.guard) : '';
+    // 픽셀 가드를 거칠지. 가드는 아직 OpenAI 호환 방식만 받는다
+    const guard = kind === 'openai' && Boolean(draft.guard);
     const id = store.settings.profiles.some((p) => p.id === draft.id) ? draft.id : randomUUID();
     const profile = {
       id,
@@ -755,11 +751,17 @@ function registerIpc() {
   });
 
   // 픽셀 가드: 켜져 있는지와 등록된 목적지를 알려 주고, 포트와 위치를 저장하고, 꺼져 있으면 켠다
-  const guardView = async () => {
+  // baseUrl 을 주면 주소가 같은 목적지(match)를 함께 알려 준다
+  const guardView = async (baseUrl) => {
     const g = guardSettings(store.settings);
-    return { ...g, ...(await guardStatus(g.port)) };
+    const st = await guardStatus(g.port);
+    let match = null;
+    try {
+      if (st.on && baseUrl) match = matchUpstream(st, normalizeBaseUrl(baseUrl));
+    } catch { /* 주소를 입력하는 중이다 */ }
+    return { ...g, ...st, match };
   };
-  handle('guard-status', guardView);
+  handle('guard-status', (baseUrl) => guardView(typeof baseUrl === 'string' ? baseUrl : ''));
   handle('guard-set', ({ port, path: target } = {}) => {
     const n = port === '' || port == null ? null : Number(port);
     if (n !== null && !(Number.isInteger(n) && n > 0 && n < 65536)) throw new Error('포트는 1에서 65535 사이의 숫자로 넣어 주세요.');
@@ -772,7 +774,7 @@ function registerIpc() {
   handle('guard-start', async () => {
     const g = guardSettings(store.settings);
     if ((await guardStatus(g.port)).on) return guardView();
-    if (!g.path) throw new Error('픽셀 가드의 위치를 먼저 넣어 주세요.');
+    if (!g.path) throw new Error('설치한 픽셀 가드를 찾지 못했습니다. 픽셀 가드의 위치를 넣어 주세요.');
     if (!startGuard(g.path)) throw new Error('그 위치에서 픽셀 가드를 켜지 못했습니다. 실행 파일이나, npm install 을 마친 소스 폴더인지 확인해 주세요.');
     for (let i = 0; i < 50; i++) {
       await new Promise((r) => setTimeout(r, 400));

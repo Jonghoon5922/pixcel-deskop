@@ -342,4 +342,6 @@ body.busy-chat .changes .undo { display: none; }
 .model-pick[hidden] { display: none; }
 .usage.near { color: var(--bad); }
 #guard-state { white-space: pre-wrap; }
-#f-guard { flex: 1; min-width: 0; }
+.guard-badge { font-size: 12px; padding: 1px 7px; border: 1px solid var(--line); border-radius: 2px; color: var(--soft); white-space: nowrap; }
+.guard-badge.warn, .note.warn { color: var(--bad); }
+.guard-badge.warn { border-color: var(--bad); }

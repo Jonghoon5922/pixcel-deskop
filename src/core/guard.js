@@ -6,7 +6,6 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 
 export const GUARD_PORT = 4141;
-const NAME = /^[a-z0-9][a-z0-9._-]*$/i;
 
 export class GuardError extends Error {
   constructor(message) {
@@ -16,18 +15,43 @@ export class GuardError extends Error {
   }
 }
 
-/** 설정의 guard: { port, path }. path 는 가드의 실행 파일이나 소스 폴더다(꺼져 있을 때 켜는 데 쓴다) */
-export function guardSettings(settings) {
-  const g = settings?.guard || {};
-  const port = Number(g.port);
-  return { port: Number.isInteger(port) && port > 0 && port < 65536 ? port : GUARD_PORT, path: String(g.path || '').trim() };
+/** 설치한 픽셀 가드의 실행 파일을 찾는다. PIXEL_GUARD_APP 이 있으면 그 값만 쓴다(빈 값이면 찾지 않는다) */
+export function findGuard(env = process.env) {
+  if (env.PIXEL_GUARD_APP !== undefined) return env.PIXEL_GUARD_APP && fs.existsSync(env.PIXEL_GUARD_APP) ? env.PIXEL_GUARD_APP : '';
+  if (process.platform !== 'win32' || !env.LOCALAPPDATA) return '';
+  const programs = path.join(env.LOCALAPPDATA, 'Programs');
+  for (const rel of ['pixel-guard/Pixel Guard.exe', 'Pixel Guard/Pixel Guard.exe', 'pixel-guard/PixelGuard.exe']) {
+    const file = path.join(programs, rel);
+    if (fs.existsSync(file)) return file;
+  }
+  return '';
 }
 
-/** 가드에 등록한 목적지 이름. 가드와 같은 규칙으로 확인한다 */
-export function guardName(value) {
-  const name = String(value || '').trim();
-  if (name && !NAME.test(name)) throw new GuardError('픽셀 가드의 목적지 이름에는 영문자, 숫자, ".", "_", "-" 만 쓸 수 있습니다.');
-  return name;
+/**
+ * 설정의 guard: { port, path }. path 는 가드의 실행 파일이나 소스 폴더다(꺼져 있을 때 켜는 데 쓴다).
+ * 넣지 않았으면 설치한 가드를 찾아서 쓴다. set 은 사용자가 직접 넣은 값이다
+ */
+export function guardSettings(settings, env = process.env) {
+  const g = settings?.guard || {};
+  const port = Number(g.port);
+  const set = String(g.path || '').trim();
+  return { port: Number.isInteger(port) && port > 0 && port < 65536 ? port : GUARD_PORT, path: set || findGuard(env), set };
+}
+
+/** 두 주소가 같은 곳인지: 출처(origin)와 경로를 비교한다. 끝의 / 와 호스트의 대소문자는 무시한다 */
+export function sameBase(a, b) {
+  try {
+    const x = new URL(a);
+    const y = new URL(b);
+    return x.origin === y.origin && x.pathname.replace(/\/+$/, '') === y.pathname.replace(/\/+$/, '');
+  } catch {
+    return false;
+  }
+}
+
+/** 가드에 등록된 목적지 가운데 주소가 같은 것 */
+export function matchUpstream(status, baseUrl) {
+  return status?.upstreams?.find((u) => u.baseUrl && sameBase(u.baseUrl, baseUrl)) || null;
 }
 
 /** 이름으로 고른 목적지의 주소. 가드는 /u/<이름>/v1 을 그 목적지의 /v1 로 보낸다 */
@@ -41,7 +65,7 @@ export async function guardStatus(port, { fetch = globalThis.fetch, timeoutMs = 
     const res = await fetch(`http://127.0.0.1:${port}/guard/health`, { signal: AbortSignal.timeout(timeoutMs), redirect: 'error' });
     const j = res.ok ? await res.json() : null;
     if (j?.name !== 'pixel-guard') return { on: false };
-    const upstreams = (Array.isArray(j.upstreams) ? j.upstreams : []).map((u) => ({ name: String(u.name), zone: u.zone === 'internal' ? 'internal' : 'external' }));
+    const upstreams = (Array.isArray(j.upstreams) ? j.upstreams : []).map((u) => ({ name: String(u.name), zone: u.zone === 'internal' ? 'internal' : 'external', baseUrl: typeof u.baseUrl === 'string' ? u.baseUrl : '' }));
     return { on: true, version: String(j.version || ''), paused: Boolean(j.paused), upstreams };
   } catch {
     return { on: false };
@@ -78,9 +102,10 @@ export function startGuard(target) {
 
 /**
  * 가드를 거쳐 보낼 수 있는지 확인한다. 꺼져 있으면 켜고 기다린다.
- * 켜지지 않거나 목적지가 없으면 GuardError 를 던진다.
+ * baseUrl 을 주면 주소가 같은 목적지를 가드에서 찾아 upstream 으로 돌려준다.
+ * 켜지 않거나 같은 주소의 목적지가 없으면 GuardError 를 던진다. 그러면 요청을 보내지 않는다.
  */
-export async function ensureGuard({ port, path: target, name, fetch, waitMs = 20_000, launch = startGuard }) {
+export async function ensureGuard({ port, path: target, baseUrl, fetch, waitMs = 20_000, launch = startGuard }) {
   let st = await guardStatus(port, { fetch });
   if (!st.on) {
     let started = false;
@@ -99,9 +124,12 @@ export async function ensureGuard({ port, path: target, name, fetch, waitMs = 20
     }
     if (!st.on) throw new GuardError(`픽셀 가드를 켰지만 ${Math.round(waitMs / 1000)}초 안에 응답하지 않았습니다(127.0.0.1:${port}). 가드의 포트 설정을 확인해 주세요. 가드 없이는 보내지 않습니다.`);
   }
-  if (name && !st.upstreams.some((u) => u.name.toLowerCase() === name.toLowerCase())) {
-    const have = st.upstreams.map((u) => u.name).join(', ') || '없음';
-    throw new GuardError(`픽셀 가드에 목적지 "${name}" 이(가) 없습니다(등록된 목적지: ${have}). 픽셀 가드의 "목적지"에서 등록하거나, 연결 설정에서 다른 목적지를 골라 주세요.`);
+  if (!baseUrl) return st;
+  const upstream = matchUpstream(st, baseUrl);
+  if (upstream) return { ...st, upstream };
+  if (st.upstreams.length && st.upstreams.every((u) => !u.baseUrl)) {
+    throw new GuardError('픽셀 가드가 목적지의 주소를 알려 주지 않습니다. 픽셀 가드를 최신 판으로 바꿔 주세요. 주소를 확인하지 못하면 보내지 않습니다.');
   }
-  return st;
+  const have = st.upstreams.map((u) => `${u.name}(${u.baseUrl})`).join(', ') || '없음';
+  throw new GuardError(`픽셀 가드에 이 연결의 서버 주소(${baseUrl})가 목적지로 등록되어 있지 않습니다. 픽셀 가드의 "목적지"에 이 주소를 등록해 주세요. 주소가 다른 목적지로는 보내지 않습니다.\n등록된 목적지: ${have}`);
 }

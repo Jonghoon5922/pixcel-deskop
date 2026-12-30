@@ -21,18 +21,22 @@ const { startGateway } = await import(pathToFileURL(entry).href);
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pixel-guard-check-'));
 const KEY = `sk-ant-api03-${'A1b2C3d4'.repeat(12)}`; // 형식만 맞춘 가짜 키
-const llm = await fakeLlm((body) => {
+const reply = (body) => {
   const last = body.messages.at(-1);
   if (last.role === 'tool') return { text: '도구 결과를 받았습니다' };
   if (/위험/.test(last.content)) return { calls: [['run_command', { command: 'rm -rf /' }]] };
   return { text: `받은 글: ${last.content}` };
-});
+};
+// 목적지는 주소로 고르므로 내부용과 외부용 서버를 따로 띄운다
+const llm = await fakeLlm(reply);
+const ext = await fakeLlm(reply);
+const urls = { inner: `${llm.url}/v1`, outer: `${ext.url}/v1`, nope: 'http://127.0.0.1:7/v1' };
 const gw = await startGateway({
   config: {
     port: 0,
     upstreams: [
       { name: 'inner', baseUrl: `${llm.url}/v1`, zone: 'internal' },
-      { name: 'outer', baseUrl: `${llm.url}/v1`, zone: 'external' },
+      { name: 'outer', baseUrl: urls.outer, zone: 'external' },
     ],
   },
   baseDir: path.join(tmp, 'guard'),
@@ -43,7 +47,7 @@ try {
   const ws = new Workspace({ dir: path.join(tmp, 'pixel'), app: 'pixel-desktop' });
   ws.settings.guard = { port: gw.port };
   ws.guardOpts = { waitMs: 300, launch: () => false };
-  const profile = (guard) => ({ id: guard, name: guard, kind: 'openai', baseUrl: `${llm.url}/v1`, model: 'qwen-test', contextTokens: 32768, caps: { stream: true, usage: true, tools: true, streamTools: true }, guard });
+  const profile = (guard) => ({ id: guard, name: guard, kind: 'openai', baseUrl: urls[guard], model: 'qwen-test', contextTokens: 32768, caps: { stream: true, usage: true, tools: true, streamTools: true }, guard: true });
   const run = (guard, text, folder) => {
     const chat = { id: crypto.randomUUID(), title: '가드', messages: [{ role: 'user', content: text }], folder };
     return ws.runTurn(chat, { profile: profile(guard), approve: async () => 'once' }).then((end) => ({ end, chat }));
@@ -55,7 +59,7 @@ try {
 
   const st = await guardStatus(gw.port);
   assert.equal(st.on, true);
-  assert.deepEqual(st.upstreams.map((u) => `${u.name}:${u.zone}`), ['inner:internal', 'outer:external']);
+  assert.deepEqual(st.upstreams.map((u) => `${u.name}:${u.zone}:${u.baseUrl}`), [`inner:internal:${urls.inner}`, `outer:external:${urls.outer}`]);
   step(`가드 상태 확인 (${st.version})`);
 
   // 내부 목적지: 그대로 전달하고 기록한다
@@ -65,12 +69,14 @@ try {
   const ra = await last();
   assert.equal(ra.upstream, 'inner');
   assert.equal(ra.client, 'pixel-desktop');
+  assert.equal(a.chat.messages.at(-1)._guard.id, ra.id, '답에 남긴 번호가 가드의 기록 번호와 같다');
   step('내부 목적지로 스트리밍 답을 받고, 가드의 기록에 클라이언트 이름이 남는다');
 
   // 외부 목적지: 비밀 값은 가려서 보내고, 답에서는 원래 값으로 되돌린다
   const b = await run('outer', `이 키를 기억해 줘: ${KEY}`);
   assert.equal(b.end.status, 'done', b.end.error);
-  const sent = llm.requests.at(-1).body.messages.at(-1).content;
+  const sent = ext.requests.at(-1).body.messages.at(-1).content;
+  assert.equal((await last()).upstream, 'outer', '주소가 같은 목적지를 고른다');
   assert.ok(!sent.includes(KEY), '외부로는 비밀 값을 보내지 않는다');
   assert.match(sent, /\[PG_/);
   assert.ok(b.chat.messages.at(-1).content.includes(KEY), '답에서는 원래 값으로 되돌린다');
@@ -88,11 +94,11 @@ try {
   assert.match(chat.messages.at(-1).content, /픽셀 가드/);
   step('위험한 도구 호출을 가드가 차단하면 픽셀은 실행하지 않는다');
 
-  // 등록하지 않은 목적지
+  // 등록하지 않은 주소
   const d = await run('nope', '보내 줘');
   assert.equal(d.end.kind, 'guard');
-  assert.match(d.end.error, /목적지 "nope"/);
-  step('가드에 없는 목적지는 보내기 전에 알린다');
+  assert.match(d.end.error, /목적지로 등록되어 있지 않습니다/);
+  step('가드에 등록되지 않은 주소로는 보내지 않는다');
 
   // 가드를 끄면 실제 주소로 돌려 보내지 않는다
   const count = llm.requests.length;
@@ -106,5 +112,6 @@ try {
 } finally {
   await gw.close().catch(() => {});
   await llm.close();
+  await ext.close();
   fs.rmSync(tmp, { recursive: true, force: true });
 }

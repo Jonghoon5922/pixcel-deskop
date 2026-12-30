@@ -116,7 +116,7 @@ const llm = await fakeLlm((b) => {
 
 // PIXEL_APP_EXE 에 포장된 exe(dist/win-unpacked/PixelDesktop.exe)를 주면 그 앱을 점검한다
 const exe = process.env.PIXEL_APP_EXE;
-const app = spawn(exe || electron, [...(exe ? [] : ['.']), `--remote-debugging-port=${PORT}`], { env: { ...process.env, PIXEL_DESKTOP_DATA: data, PIXEL_NO_UPDATE: '1', PIXEL_NO_NOTIFY: '1', PIXEL_NOTIFY_FILE: path.join(base, 'notify.log'), PIXEL_BROWSER_HEADLESS: '1', PIXEL_SAVE_AS: path.join(base, '내보낸 대화.md') }, stdio: ['ignore', 'pipe', 'pipe'] });
+const app = spawn(exe || electron, [...(exe ? [] : ['.']), `--remote-debugging-port=${PORT}`], { env: { ...process.env, PIXEL_DESKTOP_DATA: data, PIXEL_NO_UPDATE: '1', PIXEL_NO_NOTIFY: '1', PIXEL_GUARD_APP: '', PIXEL_NOTIFY_FILE: path.join(base, 'notify.log'), PIXEL_BROWSER_HEADLESS: '1', PIXEL_SAVE_AS: path.join(base, '내보낸 대화.md') }, stdio: ['ignore', 'pipe', 'pipe'] });
 let output = '';
 app.stdout.on('data', (d) => { output += d; });
 app.stderr.on('data', (d) => { output += d; });
@@ -761,17 +761,18 @@ try {
     await click('#mcp-close');
 
     await click('#server');
-    await until(`[...document.getElementById('f-guard').options].some((o) => o.value === 'main')`, '가드의 목적지 목록');
-    assert.equal(await js(`document.getElementById('f-guard').value`), '', '기본은 가드를 거치지 않는다');
-    await type('f-guard', 'main');
-    await until(`document.getElementById('guard-note').textContent.includes('픽셀 가드를 거쳐')`, '가드 안내');
+    await until(`document.getElementById('settings').open`, '연결 창(가드)');
+    assert.equal(await js(`document.getElementById('f-guard').checked`), false, '기본은 가드를 거치지 않는다');
+    await click('#f-guard');
+    await until(`document.getElementById('guard-note').textContent.includes('가드의 목적지 "main"(내부)로 보냅니다')`, '주소가 같은 목적지 찾기');
     await shot('9l-가드연결');
     await click('#save');
     await until(`!document.getElementById('settings').open`, '가드 연결 저장(가드를 거쳐 시험)');
     const mine = (await savedGuard()).profiles.find((p) => p.model === 'qwen-test');
-    assert.equal(mine.guard, 'main');
+    assert.equal(mine.guard, true);
     assert.equal(new URL(mine.baseUrl).origin, llm.url, '저장한 서버 주소는 실제 주소 그대로 둔다');
     assert.ok(guard.seen.length > 0 && guard.seen.every((x) => x.client === 'pixel-desktop' && x.upstream === 'main'), '연결 시험도 가드를 거친다');
+    await until(`document.getElementById('guard-badge').textContent === '가드 경유' && !document.getElementById('guard-badge').hidden`, '창 위쪽의 가드 표시');
 
     await click('#new-chat');
     const seen = guard.seen.length;
@@ -779,11 +780,16 @@ try {
     await click('#submit');
     await until(`document.getElementById('log').innerText.includes('다시 물음 가드 경유') && document.getElementById('status').textContent === '다 했습니다'`, '가드를 거친 답');
     assert.ok(guard.seen.slice(seen).some((x) => x.path === '/v1/chat/completions'));
+    assert.equal(await js(`document.querySelector('#log .tail .guard-by').textContent`), '가드 경유');
+    assert.match(await js(`document.querySelector('#log .tail .guard-by').title`), /기록 번호: rec-\d+/);
+    await type('input', '다시 물음 내부로돌려');
+    await click('#submit');
+    await until(`[...document.querySelectorAll('#log .tail .guard-by')].some((e) => e.textContent === '가드가 내부 모델(inner)로 돌림')`, '내부 모델로 돌린 답 표시');
 
     const direct = llm.requests.length;
     await type('input', '다시 물음 차단어');
     await click('#submit');
-    await until(`[...document.querySelectorAll('.problem')].some((e) => e.textContent.includes('픽셀 가드가 이 요청을 차단했습니다'))`, '가드의 차단 안내');
+    await until(`[...document.querySelectorAll('.problem')].some((e) => e.textContent.includes('픽셀 가드가 이 요청을 차단했습니다') && /가드 기록 번호: rec-[0-9]+/.test(e.textContent))`, '가드의 차단 안내와 기록 번호');
     assert.equal(llm.requests.length, direct, '차단된 요청은 모델에 가지 않는다');
     await shot('9m-가드차단');
 
@@ -792,15 +798,17 @@ try {
     await click('#submit');
     await until(`[...document.querySelectorAll('.problem')].some((e) => e.textContent.includes('픽셀 가드가 꺼져 있습니다'))`, '가드가 꺼졌을 때의 안내');
     assert.equal(llm.requests.length, direct, '가드가 꺼지면 실제 주소로 돌려 보내지 않는다');
+    await until(`document.getElementById('guard-badge').textContent === '가드 꺼짐' && document.getElementById('guard-badge').classList.contains('warn')`, '꺼진 가드 표시');
 
     // 다음 단계를 위해 가드를 거치지 않게 되돌린다
     await click('#server');
     await until(`document.getElementById('guard-note').textContent.includes('픽셀 가드가 꺼져 있습니다')`, '꺼진 가드 안내');
-    assert.equal(await js(`document.getElementById('f-guard').value`), 'main', '가드가 꺼져 있어도 고른 목적지는 남긴다');
-    await type('f-guard', '');
+    assert.equal(await js(`document.getElementById('f-guard').checked`), true);
+    await click('#f-guard');
     await click('#save');
     await until(`!document.getElementById('settings').open`, '가드 끄고 저장');
-    assert.equal((await savedGuard()).profiles.find((p) => p.model === 'qwen-test').guard, '');
+    assert.equal((await savedGuard()).profiles.find((p) => p.model === 'qwen-test').guard, false);
+    await until(`document.getElementById('guard-badge').hidden`, '가드 표시 숨기기');
     await js(`{ const d = document.querySelector('.chat.on .del'); d.click(); d.click(); }`);
     await until(`!document.querySelector('.user')`, '가드 대화 지우기');
   } finally {

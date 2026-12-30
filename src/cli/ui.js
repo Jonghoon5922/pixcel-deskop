@@ -67,12 +67,12 @@ export function box(lines) {
 }
 
 /** 시작할 때 한 번 보이는 상자 */
-export function welcome({ version, profile, model, folder, resumed }) {
+export function welcome({ version, profile, model, folder, resumed, guard = false }) {
   const max = Math.min(columns() - 12, 70);
   const rows = [
     [`✻ 픽셀 데스크탑 CLI  v${version}`, `${color('beanie', '✻')} ${bold('픽셀 데스크탑 CLI')}  ${soft(`v${version}`)}`],
     ['', ''],
-    [`  모델  ${profile} · ${model}`, `  ${soft('모델')}  ${profile} ${soft(`· ${model}`)}`],
+    [`  모델  ${profile} · ${model}${guard ? ' · 가드 경유' : ''}`, `  ${soft('모델')}  ${profile} ${soft(`· ${model}${guard ? ' · 가드 경유' : ''}`)}`],
   ];
   const f = folder ? clipStart(folder, max - 8) : '폴더 없이 대화합니다';
   rows.push([`  폴더  ${f}`, `  ${soft('폴더')}  ${folder ? f : soft(f)}`]);
