@@ -1475,7 +1475,7 @@ const dlg = $('settings');
 let editing = null; // 고치는 중인 등록 정보. 새로 만들면 null
 let caps = null; // 지금 입력값으로 시험한 결과
 
-const draft = () => ({ id: editing?.id, kind: $('f-kind').value, baseUrl: $('f-url').value, apiKey: $('f-key').value, model: $('f-model').value.trim(), contextTokens: $('f-ctx').value, name: $('f-name').value, autoCompact: $('f-autocompact').checked, autoTitle: $('f-autotitle').checked, compactAt: $('f-compact-at').value, caps });
+const draft = () => ({ id: editing?.id, kind: $('f-kind').value, baseUrl: $('f-url').value, apiKey: $('f-key').value, model: $('f-model').value.trim(), contextTokens: $('f-ctx').value, name: $('f-name').value, autoCompact: $('f-autocompact').checked, autoTitle: $('f-autotitle').checked, compactAt: $('f-compact-at').value, guard: $('f-kind').value === 'anthropic' ? '' : $('f-guard').value, caps });
 
 function result(text, kind = '') {
   $('result').hidden = !text;
@@ -1518,6 +1518,7 @@ function fill(p) {
   $('f-compact-at').value = p?.compactAt || '';
   $('f-compact-at').disabled = !$('f-autocompact').checked;
   $('model-list').replaceChildren();
+  guardPick(p?.guard || '');
   $('delete-profile').hidden = !p;
   showCaps(caps);
   urlNote();
@@ -1532,13 +1533,39 @@ function fill(p) {
   }
 }
 
+// 픽셀 가드에 등록된 목적지를 불러와 고르게 한다. 가드가 꺼져 있어도 저장해 둔 이름은 남긴다
+let guardSeq = 0;
+async function guardPick(want = $('f-guard').value) {
+  const sel = $('f-guard');
+  const mine = ++guardSeq;
+  const show = (names, note) => {
+    const list = want && !names.some((n) => n.name === want) ? [...names, { name: want, missing: true }] : names;
+    sel.replaceChildren(Object.assign(el('option', '', '거치지 않음'), { value: '' }), ...list.map((u) => Object.assign(el('option', '', u.missing ? `${u.name} (가드에서 확인되지 않음)` : `${u.name} · ${u.zone === 'internal' ? '내부' : '외부'}`), { value: u.name })));
+    sel.value = want;
+    const claude = $('f-kind').value === 'anthropic';
+    sel.disabled = claude;
+    $('guard-refresh').disabled = claude;
+    const text = claude ? '픽셀 가드는 아직 OpenAI 호환 방식만 받습니다. Claude API 연결은 가드를 거치지 않습니다.' : note;
+    $('guard-note').hidden = !text;
+    $('guard-note').textContent = text;
+  };
+  show([], '');
+  const g = await ask('guardStatus').catch(() => ({ on: false }));
+  if (mine !== guardSeq) return;
+  if (!g.on) return show([], want ? `픽셀 가드가 꺼져 있습니다(포트 ${g.port}). 보낼 때 켜 보고, 켜지 못하면 이 연결로는 보내지 않습니다.` : `픽셀 가드가 꺼져 있습니다(포트 ${g.port}). 켠 뒤 "다시 확인"을 누르면 등록된 목적지를 고를 수 있습니다.`);
+  const missing = want && !g.upstreams.some((u) => u.name === want);
+  show(g.upstreams, missing ? `픽셀 가드에 "${want}" 목적지가 없습니다. 가드의 "목적지"에 등록하거나 다른 목적지를 골라 주세요.` : g.upstreams.length ? (want ? '이 연결의 요청은 픽셀 가드를 거쳐 고른 목적지로 갑니다. 목적지의 주소가 위의 서버 주소와 같은지 가드에서 확인해 주세요.' : '') : '픽셀 가드에 등록된 목적지가 없습니다. 가드의 "목적지"에서 LLM 주소를 먼저 등록해 주세요.');
+}
+$('guard-refresh').onclick = () => guardPick();
+$('f-guard').addEventListener('change', () => { stale(); guardPick(); });
+
 // API 형식에 맞게 입력 칸의 안내를 바꾼다
 function kindNote() {
   const claude = $('f-kind').value === 'anthropic';
   $('f-url').placeholder = claude ? 'https://api.anthropic.com' : 'http://192.168.0.10:8000/v1';
   $('f-model').placeholder = claude ? '예: claude-opus-5-5' : '서버에 등록된 모델명';
 }
-$('f-kind').addEventListener('change', () => { kindNote(); stale(); });
+$('f-kind').addEventListener('change', () => { kindNote(); stale(); guardPick(); });
 
 // 서버 종류를 누르면 API 형식과 주소를 채운다. OpenAI 호환은 주소 뒤의 /v1 까지가 기본 주소다
 const PRESETS = [
@@ -2083,12 +2110,35 @@ $('skill-claude').onchange = async () => {
 $('skill-open').onclick = () => ask('skillOpen').catch((e) => mcpPreview(e.message, 'bad'));
 $('agent-open').onclick = () => ask('skillOpen', 'agents').catch((e) => mcpPreview(e.message, 'bad'));
 
+// 도구 창의 픽셀 가드 절: 상태, 포트, 위치
+function showGuard(g, note = '') {
+  $('guard-port').value = g.port === 4141 ? '' : g.port;
+  $('guard-path').value = g.path || '';
+  const base = g.on ? `켜져 있습니다 · ${g.version}${g.paused ? ' · 일시 중지(기록만 함)' : ''} · 목적지: ${g.upstreams.map((u) => u.name).join(', ') || '없음'}` : `꺼져 있습니다 (포트 ${g.port})`;
+  $('guard-state').textContent = note ? `${base}\n${note}` : base;
+  $('guard-start').hidden = g.on;
+}
+const guardAct = (fn) => async () => {
+  try {
+    showGuard(await fn());
+  } catch (e) {
+    showGuard(await ask('guardStatus'), e.message);
+  }
+};
+$('guard-save').onclick = guardAct(() => ask('guardSet', { port: $('guard-port').value, path: $('guard-path').value }));
+$('guard-start').onclick = guardAct(async () => {
+  await ask('guardSet', { port: $('guard-port').value, path: $('guard-path').value });
+  $('guard-state').textContent = '픽셀 가드를 켜고 있습니다…';
+  return ask('guardStart');
+});
+
 $('notify-on').onchange = async () => {
   state = await ask('notify', $('notify-on').checked);
 };
 
 $('tools').onclick = async () => {
   $('notify-on').checked = state.notify;
+  ask('guardStatus').then(showGuard, () => {});
   $('agent-form').hidden = true;
   agentResult('');
   renderBuiltin(await ask('builtinState'));

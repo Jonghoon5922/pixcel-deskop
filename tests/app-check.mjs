@@ -11,6 +11,7 @@ import electron from 'electron';
 import { fakeLlm } from './fake-llm.js';
 import { fakeHttpMcp } from './fake-mcp-http.js';
 import { fakeAnthropic } from './fake-anthropic.js';
+import { fakeGuard } from './fake-guard.js';
 import { makeFixtures } from './fixtures.js';
 import { fileURLToPath } from 'node:url';
 import * as winTasks from '../src/core/winTasks.js';
@@ -742,6 +743,69 @@ try {
   assert.equal(JSON.parse(await fs.readFile(path.join(data, 'settings.json'), 'utf8')).zoom, 1.1);
   await zoomKey('0');
   await until(`document.getElementById('status').textContent === '글자 크기 100%'`, '글자 크기 원래대로');
+
+  // 픽셀 가드: 포트를 저장하고, 연결 설정에서 목적지를 고르면 가드를 거쳐 보낸다. 가드가 막거나 꺼지면 그 안내를 보여 준다
+  const guard = await fakeGuard({ main: `${llm.url}/v1` });
+  try {
+    const savedGuard = async () => JSON.parse(await fs.readFile(path.join(data, 'settings.json'), 'utf8'));
+    await click('#tools');
+    await until(`document.getElementById('mcp-dlg').open`, '도구 창(가드)');
+    await type('guard-port', String(guard.port));
+    await click('#guard-save');
+    await until(`/켜져 있습니다.*목적지: main/.test(document.getElementById('guard-state').textContent)`, '가드 상태');
+    assert.equal(await js(`document.getElementById('guard-start').hidden`), true, '켜져 있으면 켜기 단추를 숨긴다');
+    assert.equal((await savedGuard()).guard.port, guard.port);
+    await type('guard-path', path.join(base, '없는 가드'));
+    await click('#guard-save');
+    await until(`document.getElementById('guard-state').textContent.includes('위치를 찾을 수 없습니다')`, '없는 위치 거절');
+    await click('#mcp-close');
+
+    await click('#server');
+    await until(`[...document.getElementById('f-guard').options].some((o) => o.value === 'main')`, '가드의 목적지 목록');
+    assert.equal(await js(`document.getElementById('f-guard').value`), '', '기본은 가드를 거치지 않는다');
+    await type('f-guard', 'main');
+    await until(`document.getElementById('guard-note').textContent.includes('픽셀 가드를 거쳐')`, '가드 안내');
+    await shot('9l-가드연결');
+    await click('#save');
+    await until(`!document.getElementById('settings').open`, '가드 연결 저장(가드를 거쳐 시험)');
+    const mine = (await savedGuard()).profiles.find((p) => p.model === 'qwen-test');
+    assert.equal(mine.guard, 'main');
+    assert.equal(new URL(mine.baseUrl).origin, llm.url, '저장한 서버 주소는 실제 주소 그대로 둔다');
+    assert.ok(guard.seen.length > 0 && guard.seen.every((x) => x.client === 'pixel-desktop' && x.upstream === 'main'), '연결 시험도 가드를 거친다');
+
+    await click('#new-chat');
+    const seen = guard.seen.length;
+    await type('input', '다시 물음 가드 경유');
+    await click('#submit');
+    await until(`document.getElementById('log').innerText.includes('다시 물음 가드 경유') && document.getElementById('status').textContent === '다 했습니다'`, '가드를 거친 답');
+    assert.ok(guard.seen.slice(seen).some((x) => x.path === '/v1/chat/completions'));
+
+    const direct = llm.requests.length;
+    await type('input', '다시 물음 차단어');
+    await click('#submit');
+    await until(`[...document.querySelectorAll('.problem')].some((e) => e.textContent.includes('픽셀 가드가 이 요청을 차단했습니다'))`, '가드의 차단 안내');
+    assert.equal(llm.requests.length, direct, '차단된 요청은 모델에 가지 않는다');
+    await shot('9m-가드차단');
+
+    await guard.close();
+    await type('input', '다시 물음 가드 꺼짐');
+    await click('#submit');
+    await until(`[...document.querySelectorAll('.problem')].some((e) => e.textContent.includes('픽셀 가드가 꺼져 있습니다'))`, '가드가 꺼졌을 때의 안내');
+    assert.equal(llm.requests.length, direct, '가드가 꺼지면 실제 주소로 돌려 보내지 않는다');
+
+    // 다음 단계를 위해 가드를 거치지 않게 되돌린다
+    await click('#server');
+    await until(`document.getElementById('guard-note').textContent.includes('픽셀 가드가 꺼져 있습니다')`, '꺼진 가드 안내');
+    assert.equal(await js(`document.getElementById('f-guard').value`), 'main', '가드가 꺼져 있어도 고른 목적지는 남긴다');
+    await type('f-guard', '');
+    await click('#save');
+    await until(`!document.getElementById('settings').open`, '가드 끄고 저장');
+    assert.equal((await savedGuard()).profiles.find((p) => p.model === 'qwen-test').guard, '');
+    await js(`{ const d = document.querySelector('.chat.on .del'); d.click(); d.click(); }`);
+    await until(`!document.querySelector('.user')`, '가드 대화 지우기');
+  } finally {
+    await guard.close().catch(() => {});
+  }
 
   // 제목 자동 짓기: 연결 설정에서 켜면 첫 답이 끝난 뒤 모델이 지은 제목이 목록에 나온다
   await click('#server');

@@ -19,6 +19,7 @@ import { Browser } from './browser.js';
 import { compactChat, compactPolicy, cutPoint, tailCost } from './compact.js';
 import { addAttachment, removeAttachment } from './attach.js';
 import { Checkpoints } from './checkpoint.js';
+import { ensureGuard, guardBaseUrl, guardSettings } from './guard.js';
 
 /** 데스크탑 앱의 사용자 데이터 폴더(Electron 의 appData/PixelDesktop). PIXEL_DESKTOP_DATA 가 있으면 그것을 쓴다 */
 export function dataDir(env = process.env) {
@@ -56,6 +57,7 @@ export class Workspace {
     this.store = new Store(dir);
     this.memory = new Memory(path.join(dir, 'memory'));
     this.checkpoints = new Checkpoints(this.store.chatDir); // 파일 변경 되돌리기
+    this.guardOpts = {}; // 시험에서 가드를 켜는 방법과 기다리는 시간을 바꾼다
     this.servers = new Map(); // MCP 설정 ID → McpServer
     this.hookCache = { mtime: -1, config: {}, error: '' };
     // 인터넷 작업용 브라우저(픽셀 전용 프로필). 처음 쓸 때 띄운다
@@ -86,14 +88,30 @@ export class Workspace {
     }
   }
 
+  /** 픽셀 가드를 거치는 연결이면 가드에 등록한 목적지 이름을 돌려준다(가드는 아직 OpenAI 호환 방식만 받는다) */
+  guardOf(p) {
+    return p?.guard && p.kind !== 'anthropic' ? String(p.guard) : '';
+  }
+
+  /** 가드를 거치는 연결이면 요청을 실제 주소 대신 가드의 주소로 보낸다. API 키는 가드가 목적지로 전달한다 */
   clientFor(p, apiKey, idleMs) {
-    return createClient({ kind: p.kind, baseUrl: p.baseUrl, model: p.model, apiKey, fetch: this.fetch, idleMs });
+    const via = this.guardOf(p);
+    if (!via) return createClient({ kind: p.kind, baseUrl: p.baseUrl, model: p.model, apiKey, fetch: this.fetch, idleMs });
+    const baseUrl = guardBaseUrl(guardSettings(this.settings).port, via);
+    return createClient({ kind: p.kind, baseUrl, model: p.model, apiKey, fetch: this.fetch, idleMs, headers: { 'X-Pixel-Client': this.app }, guard: true });
+  }
+
+  /** 가드를 거치는 연결이면 가드가 켜져 있고 목적지가 있는지 확인한다. 꺼져 있으면 켠다. 안 되면 오류를 던져서 보내지 않는다 */
+  async guardReady(p) {
+    const via = this.guardOf(p);
+    if (via) await ensureGuard({ ...guardSettings(this.settings), name: via, ...this.guardOpts });
   }
 
   /** 하위 에이전트가 model 로 고른 연결 */
   async modelFor(name) {
     const p = this.profileNamed(name);
     if (!p) return null;
+    await this.guardReady(p);
     return { client: this.clientFor(p, await this.decryptKey(p)), caps: p.caps || {}, contextTokens: p.contextTokens, name: p.name };
   }
 
@@ -406,6 +424,7 @@ export class Workspace {
         prompt._skillText = await skillBody(picked, slash.args);
         on({ type: 'skill', name: picked.name });
       }
+      await this.guardReady(profile);
       const client = this.clientFor(profile, await this.decryptKey(profile));
       // 어느 연결이 쓴 답인지 남긴다(대화 도중 연결을 바꿀 수 있다)
       const tagged = (e) => {
@@ -484,6 +503,7 @@ export class Workspace {
     }
     on({ type: 'compact', phase: 'start', trigger });
     try {
+      if (!client) await this.guardReady(profile);
       const r = await compactChat(chat, { client: client || this.clientFor(profile, await this.decryptKey(profile)), caps: profile?.caps || {}, contextTokens: tokens, signal, force: true, focus });
       if (r) {
         this.store.save(chat);

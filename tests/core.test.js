@@ -1807,3 +1807,94 @@ test('계획 먼저 보기: 읽기 도구만 주고 계획을 내게 하며, 다
     assert.ok(after.messages.some((m) => m.role === 'assistant' && /a\.txt 를 고칩니다/.test(m.content)), '낸 계획은 대화에 남아 다음 답이 따른다');
   });
 });
+
+// ---------- 픽셀 가드 ----------
+
+test('픽셀 가드: 가드를 거치는 연결은 가드의 주소로 보내고, 가드가 없으면 실제 주소로 보내지 않는다', async () => {
+  const { Workspace } = await import('../src/core/workspace.js');
+  const { fakeGuard } = await import('./fake-guard.js');
+  const { guardBaseUrl, guardCommand, guardName, guardSettings, guardStatus } = await import('../src/core/guard.js');
+
+  assert.deepEqual(guardSettings({}), { port: 4141, path: '' });
+  assert.deepEqual(guardSettings({ guard: { port: 99999, path: ' C:\\g ' } }), { port: 4141, path: 'C:\\g' });
+  assert.equal(guardBaseUrl(4141, '5090'), 'http://127.0.0.1:4141/u/5090/v1');
+  assert.equal(guardName(' my-llm.1 '), 'my-llm.1');
+  assert.throws(() => guardName('a/b'), /영문자/);
+  assert.equal(guardCommand(path.join(base, 'no-guard')), null, '없는 위치에서는 켜지 않는다');
+
+  await withLlm((body) => ({ text: `답: ${body.messages.at(-1).content}` }), async (s) => {
+    const guard = await fakeGuard({ main: `${s.url}/v1` });
+    const ws = new Workspace({ dir: path.join(base, 'ws-guard'), app: 'pixel-cli' });
+    ws.settings.guard = { port: guard.port };
+    ws.guardOpts = { waitMs: 300, launch: () => false };
+    const profile = { id: 'p', name: 't', kind: 'openai', baseUrl: s.url, model: 'qwen-test', contextTokens: 32768, caps: CAPS, guard: 'main' };
+    const run = async (p, text) => ws.runTurn({ id: crypto.randomUUID(), title: '가드', messages: [{ role: 'user', content: text }] }, { profile: p });
+    try {
+      const st = await guardStatus(guard.port);
+      assert.equal(st.on, true);
+      assert.deepEqual(st.upstreams, [{ name: 'main', zone: 'internal' }]);
+
+      // 가드를 거쳐서 답을 받는다. 클라이언트 이름을 알리고, 키는 가드가 목적지로 전달한다
+      const client = ws.clientFor(profile, 'sk-test');
+      assert.equal(client.baseUrl, `http://127.0.0.1:${guard.port}/u/main/v1`);
+      assert.equal((await client.chat({ messages: ask('안녕') })).text, '답: 안녕');
+      assert.deepEqual(guard.seen.at(-1), { upstream: 'main', path: '/v1/chat/completions', client: 'pixel-cli', auth: 'Bearer sk-test' });
+      assert.equal(s.requests.at(-1).auth, 'Bearer sk-test');
+      assert.equal((await client.listModels())[0].id, 'qwen-test');
+
+      const ok = await run(profile, '가드로 보내 줘');
+      assert.equal(ok.status, 'done');
+      assert.equal(guard.seen.at(-1).client, 'pixel-cli');
+
+      // 가드가 차단하면 가드의 안내를 그대로 보여 주고, 모델에는 가지 않는다
+      const before = s.requests.length;
+      const blocked = await run(profile, '차단어가 든 질문');
+      assert.equal(blocked.status, 'error');
+      assert.equal(blocked.kind, 'guard');
+      assert.match(blocked.error, /픽셀 가드가 이 요청을 차단했습니다/);
+      assert.equal(s.requests.length, before);
+
+      // 가드에 없는 목적지는 보내기 전에 알린다
+      const missing = await run({ ...profile, guard: 'nope' }, '보내 줘');
+      assert.equal(missing.kind, 'guard');
+      assert.match(missing.error, /목적지 "nope"/);
+      assert.match(missing.error, /main/);
+
+      // Claude API 연결과 가드를 고르지 않은 연결은 가드를 거치지 않는다
+      assert.equal(ws.guardOf({ ...profile, kind: 'anthropic' }), '');
+      assert.equal(ws.clientFor({ ...profile, guard: '' }, '').baseUrl, `${s.url}/v1`);
+    } finally {
+      await guard.close();
+    }
+
+    // 가드가 꺼져 있으면 켜 보고, 켜지 못하면 실제 주소로 돌려 보내지 않는다
+    const count = s.requests.length;
+    let launched = 0;
+    ws.guardOpts = { waitMs: 300, launch: () => { launched++; return false; } };
+    const off = await run(profile, '가드가 꺼졌을 때');
+    assert.equal(off.status, 'error');
+    assert.equal(off.kind, 'guard');
+    assert.match(off.error, /픽셀 가드가 꺼져 있습니다/);
+    assert.equal(launched, 1);
+    assert.equal(s.requests.length, count, '가드 없이 실제 주소로 보내지 않는다');
+    await assert.rejects(ws.clientFor(profile, '').chat({ messages: ask('직접') }), (e) => e.kind === 'guard' && /픽셀 가드에 연결할 수 없습니다/.test(e.message));
+
+    // 켜는 데 성공하면 켜질 때까지 기다렸다가 보낸다
+    let late;
+    ws.guardOpts = { waitMs: 5000, launch: () => { setTimeout(async () => { late = await fakeGuard({ main: `${s.url}/v1` }, { port: guard.port }); }, 500); return true; } };
+    try {
+      assert.equal((await run(profile, '켜진 뒤에')).status, 'done');
+      assert.equal(late.seen.length, 1);
+    } finally {
+      await late?.close();
+    }
+
+    // 그 포트를 다른 프로그램이 쓰고 있으면 가드로 보지 않는다
+    const other = await fakeGuard({}, { name: 'something-else' });
+    try {
+      assert.equal((await guardStatus(other.port)).on, false);
+    } finally {
+      await other.close();
+    }
+  });
+});

@@ -99,6 +99,13 @@
 
       <label class="check title-check" title="첫 답이 끝나면 모델이 대화에 짧은 제목을 붙입니다. 직접 붙인 이름은 바꾸지 않습니다"><input id="f-autotitle" type="checkbox" checked> <span>대화 제목 자동으로 짓기</span></label>
 
+      <label for="f-guard">픽셀 가드 <small>보안 게이트웨이</small></label>
+      <div class="row">
+        <select id="f-guard"><option value="">거치지 않음</option></select>
+        <button type="button" id="guard-refresh" class="btn">다시 확인</button>
+      </div>
+      <p id="guard-note" class="note" hidden></p>
+
       <div id="result" class="result" role="status" hidden></div>
 
       <div class="actions">
@@ -118,6 +125,25 @@
     </div>
     <h3 class="sub">알림</h3>
     <label class="check"><input type="checkbox" id="notify-on"> <span>창을 보고 있지 않을 때 답이 끝나거나 승인이 필요하면 Windows 알림으로 알리기</span></label>
+
+    <h3 class="sub">픽셀 가드</h3>
+    <p class="note">픽셀 가드는 픽셀과 LLM 사이에서 오가는 내용을 기록하고 검사하는 별도의 프로그램입니다. 가드를 거칠 연결은 "LLM 연결"에서 고릅니다. 가드가 꺼져 있으면 아래 위치에서 켜고, 켜지 못하면 그 연결로는 보내지 않습니다.</p>
+    <p id="guard-state" class="note" role="status"></p>
+    <div class="cols">
+      <div>
+        <label for="guard-port">포트</label>
+        <input id="guard-port" type="number" min="1" max="65535" placeholder="4141 (기본)">
+      </div>
+      <div>
+        <label for="guard-path">위치 <small>실행 파일이나 소스 폴더</small></label>
+        <input id="guard-path" spellcheck="false" placeholder="예: C:\project\pixel-guard">
+      </div>
+    </div>
+    <div class="actions">
+      <span class="grow"></span>
+      <button type="button" id="guard-start" class="btn">픽셀 가드 켜기</button>
+      <button type="button" id="guard-save" class="btn">저장</button>
+    </div>
 
     <h3 class="sub">픽셀 내장 도구</h3>
     <p class="note">폴더의 파일을 보고 읽는 도구는 바로 실행합니다. 파일을 만들거나 고치는 도구, 명령을 실행하는 도구, 웹에 접속하는 도구는 기본으로 실행할 때마다 승인을 받습니다. 파일 도구와 명령 실행은 폴더를 연 대화에서만 씁니다.</p>

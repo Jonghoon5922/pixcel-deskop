@@ -341,3 +341,5 @@ body.busy-chat .changes .undo { display: none; }
 .model-pick { font-size: 12px; padding: 3px 4px; max-width: 150px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); border-radius: 2px; }
 .model-pick[hidden] { display: none; }
 .usage.near { color: var(--bad); }
+#guard-state { white-space: pre-wrap; }
+#f-guard { flex: 1; min-width: 0; }

@@ -1,7 +1,7 @@
 // OpenAI 호환 API 클라이언트. vLLM·Ollama·SGLang·llama.cpp·LM Studio 와 업체 API 를 함께 다룬다.
 
 export class LlmError extends Error {
-  /** kind: connect | auth | model | tools | context | timeout | http | bad-response */
+  /** kind: connect | auth | model | tools | context | timeout | http | bad-response | guard */
   constructor(kind, message) {
     super(message);
     this.name = 'LlmError';
@@ -43,6 +43,11 @@ function errorText(body) {
 }
 
 function httpError(status, body) {
+  // 픽셀 가드가 스스로 낸 오류(차단, 목적지 없음 등)는 가드의 안내를 그대로 보여 준다
+  try {
+    const err = JSON.parse(body).error;
+    if (err?.type === 'pixel_guard_error' && typeof err.message === 'string') return new LlmError('guard', err.message);
+  } catch { /* 가드의 오류가 아니다 */ }
   const detail = errorText(body).replace(/\s+/g, ' ').trim().slice(0, 400);
   const tail = detail ? `\n서버 응답: ${detail}` : '';
   if (/tool-call-parser|auto-tool-choice|tool choice requires|does not support tools/i.test(detail)) {
@@ -119,8 +124,11 @@ async function* sseData(body) {
 }
 
 export class LlmClient {
-  constructor({ baseUrl, model, apiKey, fetch = globalThis.fetch, idleMs = 180_000 }) {
+  /** headers: 요청마다 덧붙일 헤더. guard: 픽셀 가드를 거치는 연결인지(연결 오류의 안내가 달라진다) */
+  constructor({ baseUrl, model, apiKey, fetch = globalThis.fetch, idleMs = 180_000, headers = null, guard = false }) {
     this.baseUrl = normalizeBaseUrl(baseUrl);
+    this.headers = headers;
+    this.guard = guard;
     this.model = model;
     this.apiKey = apiKey;
     this.fetch = fetch;
@@ -141,7 +149,7 @@ export class LlmClient {
     signal?.addEventListener('abort', onAbort);
     touch();
     try {
-      const headers = { ...init.headers };
+      const headers = { ...init.headers, ...this.headers };
       if (this.apiKey) headers.Authorization = `Bearer ${this.apiKey}`;
       // 리다이렉트를 따라가면 대화와 키가 등록하지 않은 서버로 갈 수 있다
       const fetch = this.fetch;
@@ -153,6 +161,7 @@ export class LlmClient {
       if (timedOut) throw new LlmError('timeout', `서버가 ${Math.round(this.idleMs / 1000)}초 동안 응답하지 않았습니다.`);
       if (e instanceof LlmError) throw e;
       const why = e.cause?.code || e.cause?.message || e.message;
+      if (this.guard) throw new LlmError('guard', `픽셀 가드에 연결할 수 없습니다. 픽셀 가드가 켜져 있는지 확인해 주세요. 이 연결은 가드를 거치도록 설정되어 있어서, 가드 없이는 보내지 않습니다.\n원인: ${why}`);
       throw new LlmError('connect', `서버에 연결할 수 없습니다. 주소와 포트, 방화벽이나 VPN을 확인해 주세요.\n원인: ${why}`);
     } finally {
       clearTimeout(timer);
