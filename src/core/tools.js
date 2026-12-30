@@ -416,13 +416,15 @@ const TOOLS = {
       path: str('파일의 상대 경로'),
       content: str('파일에 쓸 내용 전체'),
     }, ['path', 'content']),
-    async run({ path: p, content }, { root }) {
+    async run({ path: p, content }, { root, keep }) {
       const { real, rel, exists } = await resolveTarget(root, p);
       if (BINARY.test(rel)) throw new ToolError('문서나 그림 같은 이진 형식 파일은 글로 쓸 수 없습니다. .txt, .md, .csv 같은 텍스트 형식을 쓰세요.');
       if (exists && (await fs.stat(real)).isDirectory()) throw new ToolError('같은 이름의 폴더가 있습니다.');
       if (Buffer.byteLength(content) > MAX_EDIT) throw new ToolError('내용이 5MB를 넘어 쓰지 않았습니다.');
+      const kept = await keep?.({ real, rel, exists }); // 되돌릴 수 있게 원래 내용을 보관한다(checkpoint.js)
       await fs.mkdir(path.dirname(real), { recursive: true });
       await fs.writeFile(real, content, 'utf8');
+      await kept?.();
       const lines = lineCount(content);
       return { text: `${rel} 파일을 ${exists ? '덮어썼습니다' : '만들었습니다'} (${lines}줄, ${size(Buffer.byteLength(content))}).`, summary: `${exists ? '덮어씀' : '새 파일'} · ${lines}줄` };
     },
@@ -435,7 +437,7 @@ const TOOLS = {
       new_text: str('새 글. 지우려면 빈 문자열'),
       replace_all: { type: 'boolean', description: 'true 면 old_text 가 나오는 곳을 모두 바꾼다. 기본값 false' },
     }, ['path', 'old_text', 'new_text']),
-    async run({ path: p, old_text: oldText, new_text: newText, replace_all: all = false }, { root }) {
+    async run({ path: p, old_text: oldText, new_text: newText, replace_all: all = false }, { root, keep }) {
       const { real, rel, exists } = await resolveTarget(root, p);
       if (!exists) throw new ToolError(`"${p}" 파일이 없습니다. 새 파일은 write_file 로 만드세요.`);
       if (BINARY.test(rel)) throw new ToolError('문서나 그림 같은 이진 형식 파일은 고칠 수 없습니다.');
@@ -459,7 +461,9 @@ const TOOLS = {
       if (!count) throw new ToolError('old_text 를 파일에서 찾지 못했습니다. read_document 로 지금 내용을 다시 읽고, 공백과 줄바꿈까지 그대로 넣으세요.');
       if (count > 1 && !all) throw new ToolError(`old_text 가 ${count}곳에 있습니다. 앞뒤 줄을 더 넣어 한 곳만 가리키게 하거나 replace_all 을 true 로 하세요.`);
       const out = all ? text.split(from).join(to) : text.replace(from, () => to);
+      const kept = await keep?.({ real, rel, exists: true });
       await fs.writeFile(real, out.startsWith('\ufeff') ? Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(out.slice(1))]) : out, 'utf8');
+      await kept?.();
       return { text: `${rel} 파일에서 ${count}곳을 고쳤습니다.`, summary: `${count}곳 고침` };
     },
   },

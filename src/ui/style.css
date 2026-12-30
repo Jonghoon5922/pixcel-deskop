@@ -315,3 +315,29 @@ label.title-check { margin-top: 14px; }
 /* 대화 줄의 마지막으로 쓴 때. 마우스를 올리거나 단추에 초점이 가면 단추들에 자리를 내준다 */
 .chat .when { flex: none; padding: 0 8px 0 4px; font-size: 11px; color: var(--soft); white-space: nowrap; }
 .chat:hover .when, .chat:focus-within .when, .chat.menu-open .when, .chat.renaming .when { display: none; }
+
+/* 코드 블록의 복사 단추 */
+.answer .code { position: relative; margin-block: 1em; }
+.answer .code pre { margin: 0; }
+.code-copy { position: absolute; top: 4px; right: 4px; font-size: 12px; padding: 2px 8px; background: var(--paper); opacity: 0; }
+.answer .code:hover .code-copy, .code-copy:focus-visible { opacity: 1; }
+
+/* 답이 바꾼 파일과 되돌리기 */
+.changes { display: flex; align-items: baseline; gap: 8px; margin: 2px 0 10px; padding: 6px 10px; border-left: 3px solid var(--suit); background: var(--desk); font-size: 13px; color: var(--soft); }
+.changes .what { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.changes .undo.sure { color: var(--bad); font-weight: 600; }
+body.busy-chat .changes .undo { display: none; }
+.undo-note.bad { color: var(--bad); }
+.undo-pick { margin: 6px 0 0; font-size: 13px; }
+
+/* 계획 먼저 보기 */
+.plan-btn { align-self: flex-end; font-size: 12px; padding: 7px 8px; white-space: nowrap; border: 1px solid transparent; }
+.plan-btn.on { color: var(--suit); border-color: var(--suit); background: var(--suit-wash); font-weight: 600; }
+.tail .plan-mark { color: var(--suit); font-weight: 600; }
+.tail .plan-go { margin: 0 6px 0 8px; padding: 4px 10px; font-size: 13px; }
+.tail .by { font-size: 12px; }
+
+/* 연결 고르기와 문맥 사용량 */
+.model-pick { font-size: 12px; padding: 3px 4px; max-width: 150px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); border-radius: 2px; }
+.model-pick[hidden] { display: none; }
+.usage.near { color: var(--bad); }

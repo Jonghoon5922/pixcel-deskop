@@ -42,7 +42,7 @@ const HELP = `PixelCli ${VERSION} — 픽셀 데스크탑의 터미널판
   -v, --version                 버전
   -h, --help                    이 도움말
 
-대화형 명령: /help, /new, /model [이름], /retry, /edit, /compact, /export [파일], /rename 이름, /exit
+대화형 명령: /help, /new, /model [이름], /plan 할 일, /undo, /retry, /edit, /compact, /export [파일], /rename 이름, /exit
 설정·대화 기록 폴더: ${dataDir()}
 `;
 
@@ -380,7 +380,7 @@ class Session {
     return out;
   }
 
-  async send(text, files = []) {
+  async send(text, files = [], { plan = false } = {}) {
     const content = String(text || '').trim();
     if (!content && !files.length) throw new CliError('보낼 내용이 비어 있습니다.');
     const attachments = await this.attachAll(content, files);
@@ -388,6 +388,7 @@ class Session {
     this.ctl = new AbortController();
     try {
       const prompt = { role: 'user', content, _ts: Date.now() };
+      if (plan) prompt._plan = true; // 이번 답은 읽기만 하고 계획을 낸다(/plan)
       if (attachments.length) {
         prompt._attachments = attachments;
         this.emit({ type: 'attached', files: attachments.map((a) => ({ id: a.id, name: a.name, kind: a.kind, size: a.size, chars: a.chars })) });
@@ -416,7 +417,10 @@ class Session {
     try {
       // 다른 곳(데스크탑)에서 이어 쓴 대화일 수 있으니 최신 기록에서 고친다
       if (this.ws.store.changed(this.chat.id)) this.chat = this.ws.store.load(this.chat.id) || this.chat;
-      const dropped = this.ws.rewind(this.chat, this.ws.turnIndexes(this.chat).length - 1, text);
+      const last = this.ws.turnIndexes(this.chat).length - 1;
+      const gone = this.ws.turnIds(this.chat, last);
+      const dropped = this.ws.rewind(this.chat, last, text);
+      await this.ws.settleChanges(this.chat, gone); // 지운 답이 바꾼 파일은 그대로 두고 기록만 버린다(되돌리려면 먼저 /undo)
       this.ws.store.save(this.chat);
       await this.ws.dropAttachments(dropped);
       this.emit({ type: 'resend', text: this.chat.messages.at(-1).content });
@@ -425,6 +429,21 @@ class Session {
       throw e instanceof CliError || e.name === 'AbortError' ? e : new CliError(e.message);
     } finally {
       this.ctl = null;
+      release();
+    }
+  }
+
+  /** 가장 최근에 파일을 바꾼 답의 변경을 되돌린다(/undo). { restored, skipped } 를 돌려준다 */
+  async undo() {
+    const release = this.ws.store.lock(this.chat.id, 'pixel-cli');
+    try {
+      if (this.ws.store.changed(this.chat.id)) this.chat = this.ws.store.load(this.chat.id) || this.chat;
+      const last = this.ws.changeSummary(this.chat).at(-1);
+      if (!last) throw new CliError('되돌릴 파일 변경이 없습니다.');
+      const r = await this.ws.undoChanges(this.chat, last.turn);
+      this.ws.store.save(this.chat, { touch: false });
+      return r;
+    } finally {
       release();
     }
   }
@@ -670,9 +689,9 @@ async function main(argv) {
     await ws.serversSettled();
     if (interactive) session.screen.done();
   };
-  const sendOne = async (text, files) => {
+  const sendOne = async (text, files, more) => {
     await waitMcp();
-    return session.send(text, files);
+    return session.send(text, files, more);
   };
 
   const finish = async (code) => {
@@ -796,6 +815,8 @@ async function main(argv) {
         ['/compact [내용]', '앞의 대화를 요약해 문맥을 비웁니다'],
         ['/export [파일]', '이 대화를 Markdown 파일로 저장합니다'],
         ['/rename 이름', '이 대화의 이름을 바꿉니다'],
+        ['/plan 할 일', '파일을 바꾸지 않고 계획을 먼저 받습니다'],
+        ['/undo', '가장 최근 답이 바꾼 파일을 되돌립니다'],
         ['/retry', '마지막 질문에 답을 새로 받습니다'],
         ['/edit 새 질문', '마지막 질문을 고쳐서 다시 보냅니다'],
         ['/think', `생각 과정을 ${session.think ? '접습니다' : '펼쳐 보입니다'}`],
@@ -834,6 +855,33 @@ async function main(argv) {
         if (!session.ws.turnIndexes(session.chat).length) throw new CliError('아직 보낸 질문이 없습니다.');
         out(`  ${soft('⎿')}  ${soft(edit ? '마지막 질문을 고쳐서 다시 보냅니다.' : '마지막 질문에 답을 새로 받습니다.')}\n`);
         await session.resend(fixed);
+      } catch (e) {
+        session.view?.close();
+        out(`  ${color('bad', `✕ ${e.message}`)}\n\n`);
+      }
+      if (closed && !queue.length) break;
+      continue;
+    }
+    if (t === '/undo') {
+      try {
+        const r = await session.undo();
+        for (const rel of r.restored) out(`  ${color('good', '●')} ${soft(`되돌렸습니다: ${rel}`)}\n`);
+        for (const x of r.skipped) out(`  ${color('bad', '✕')} ${soft(`되돌리지 않았습니다: ${x.rel} (${x.why})`)}\n`);
+        out('\n');
+      } catch (e) {
+        out(`  ${color('bad', `✕ ${e.message}`)}\n\n`);
+      }
+      continue;
+    }
+    if (t === '/plan' || t.startsWith('/plan ')) {
+      const what = text.trim().slice(5).trim();
+      if (!what) {
+        out(`  ${soft('계획을 받을 일을 함께 적어 주세요. 예: /plan 설정 파일을 YAML 로 옮겨 줘')}\n\n`);
+        continue;
+      }
+      try {
+        out(`  ${soft('⎿')}  ${soft('파일을 바꾸지 않고 계획을 먼저 냅니다. 계획이 마음에 들면 "진행해"라고 답하세요.')}\n`);
+        await sendOne(what, [], { plan: true });
       } catch (e) {
         session.view?.close();
         out(`  ${color('bad', `✕ ${e.message}`)}\n\n`);

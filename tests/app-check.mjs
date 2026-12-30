@@ -63,6 +63,9 @@ const llm = await fakeLlm((b) => {
   if (b.tools?.[0].function.name === 'get_office_code') return { calls: [['get_office_code', { office: '서울' }]] };
   if (last.content?.includes('"확인"')) return { text: '확인' };
   const asked = b.messages.findLast((m) => m.role === 'user').content;
+  // 계획 먼저 보기: 계획 단계에서는 계획만 내고, 승인하면 파일을 만든 뒤 코드 블록이 든 답을 한다
+  if (b.messages[0].content.includes('지금은 계획 단계입니다')) return { text: '1. 설정.txt 를 만듭니다\n2. 내용을 확인합니다' };
+  if (asked.includes('이 계획대로')) return last.role === 'tool' ? { text: '만들었습니다.\n\n```ini\n모드=1\n```' } : { calls: [['write_file', { path: '설정.txt', content: '모드=1\n' }]] };
   if (asked.includes('예약 기록')) return last.role === 'tool' ? { text: `예약 끝: ${last.content.slice(0, 40)}` } : { calls: [['run_command', { command: 'echo yeyak-ok' }]] };
   if (asked.includes('포털에서')) {
     if (last.role !== 'tool') return { calls: [['browser_open', { url: siteUrl }]] };
@@ -112,7 +115,7 @@ const llm = await fakeLlm((b) => {
 
 // PIXEL_APP_EXE 에 포장된 exe(dist/win-unpacked/PixelDesktop.exe)를 주면 그 앱을 점검한다
 const exe = process.env.PIXEL_APP_EXE;
-const app = spawn(exe || electron, [...(exe ? [] : ['.']), `--remote-debugging-port=${PORT}`], { env: { ...process.env, PIXEL_DESKTOP_DATA: data, PIXEL_NO_UPDATE: '1', PIXEL_NO_NOTIFY: '1', PIXEL_BROWSER_HEADLESS: '1', PIXEL_SAVE_AS: path.join(base, '내보낸 대화.md') }, stdio: ['ignore', 'pipe', 'pipe'] });
+const app = spawn(exe || electron, [...(exe ? [] : ['.']), `--remote-debugging-port=${PORT}`], { env: { ...process.env, PIXEL_DESKTOP_DATA: data, PIXEL_NO_UPDATE: '1', PIXEL_NO_NOTIFY: '1', PIXEL_NOTIFY_FILE: path.join(base, 'notify.log'), PIXEL_BROWSER_HEADLESS: '1', PIXEL_SAVE_AS: path.join(base, '내보낸 대화.md') }, stdio: ['ignore', 'pipe', 'pipe'] });
 let output = '';
 app.stdout.on('data', (d) => { output += d; });
 app.stderr.on('data', (d) => { output += d; });
@@ -539,8 +542,12 @@ try {
   await js(`document.querySelector('#log details.tool').open = true`);
   assert.match(await js(`document.querySelector('#log details pre').textContent`), /한 일:\n- 폴더 보기: 맨 위 \(\d+개\)[\s\S]*결과:\n조사 결과: 규정 폴더를/);
   await shot('21-하위에이전트');
-  const subChat = (await fs.readdir(path.join(data, 'conversations'), { withFileTypes: true })).find((d) => d.isDirectory());
-  assert.equal((await fs.readdir(path.join(data, 'conversations', subChat.name, 'subagents'))).length, 2, '하위 에이전트 대화를 따로 저장한다');
+  // 대화마다 딸린 폴더에는 하위 에이전트 기록(subagents)이나 파일 보관본(checkpoints)이 들어 있다
+  const chatDirs = (await fs.readdir(path.join(data, 'conversations'), { withFileTypes: true })).filter((d) => d.isDirectory()).map((d) => path.join(data, 'conversations', d.name));
+  const subDirs = [];
+  for (const d of chatDirs) if ((await fs.readdir(d)).includes('subagents')) subDirs.push(d);
+  assert.equal(subDirs.length, 1);
+  assert.equal((await fs.readdir(path.join(subDirs[0], 'subagents'))).length, 2, '하위 에이전트 대화를 따로 저장한다');
 
   // 원격 MCP 서버(HTTP): 토큰 헤더를 암호화해 저장하고 연결한다
   const remote = await fakeHttpMcp({ token: 'remote-secret-token' });
@@ -667,6 +674,74 @@ try {
   await until(`/새 답 \\d+: 다시 물음 미리 적은 것/.test(document.getElementById('log').innerText)`, '미리 적은 질문에 답함', 30_000);
   assert.ok(await js(`document.getElementById('queued').hidden`));
   assert.equal(await js(`document.querySelectorAll('#log .user').length`), 2);
+
+  // 계획 먼저 보기: 켜고 보내면 파일을 바꾸지 않고 계획만 낸다. "이 계획대로 진행"을 누르면 실행한다
+  await click('#chats .group-new');
+  await until(`document.getElementById('folder').textContent === '폴더: 총무팀 문서' && document.querySelector('.hello')`, '프로젝트의 새 대화');
+  assert.ok(await js(`document.getElementById('model-pick').hidden`), '연결이 하나면 연결 고르기를 숨긴다');
+  await click('#plan');
+  assert.equal(await js(`document.getElementById('plan').getAttribute('aria-pressed')`), 'true');
+  await type('input', '설정 파일을 만들어 줘');
+  await click('#submit');
+  await until(`document.querySelector('.plan-go')`, '계획');
+  assert.match(await js(`document.getElementById('log').innerText`), /설정\.txt 를 만듭니다/);
+  assert.match(await js(`document.getElementById('status').textContent`), /계획을 냈습니다/);
+  const planReq = llm.requests.findLast((r) => r.body.messages[0].content.includes('지금은 계획 단계입니다')).body;
+  assert.ok(planReq.tools.some((t) => t.function.name === 'read_document') && !planReq.tools.some((t) => ['write_file', 'edit_file', 'run_command'].includes(t.function.name)), '계획 단계에는 읽기 도구만 준다');
+  await assert.rejects(fs.stat(path.join(work, '설정.txt')), '계획 단계에서는 파일을 만들지 않는다');
+  await shot('9i-계획먼저');
+  await click('.plan-go');
+  await until(`document.querySelector('.approve') || document.querySelector('.changes')`, '계획 실행');
+  if (await js(`Boolean(document.querySelector('.approve'))`)) await click('.approve .btn.primary');
+  await until(`document.querySelector('.changes') && document.getElementById('status').textContent === '다 했습니다'`, '계획대로 실행 끝');
+  assert.equal(await js(`document.getElementById('plan').getAttribute('aria-pressed')`), 'false', '진행하면 계획 먼저 보기가 꺼진다');
+  assert.ok(!(await js(`Boolean(document.querySelector('.plan-go'))`)));
+  assert.equal(await fs.readFile(path.join(work, '설정.txt'), 'utf8'), '모드=1\n');
+
+  // 답이 바꾼 파일을 알리고, 코드 블록에는 복사 단추가 붙고, 문맥 사용량을 보인다
+  assert.equal(await js(`document.querySelector('.changes .what').textContent`), '바꾼 파일 1개: 설정.txt');
+  assert.equal(await js(`document.querySelectorAll('#log > .answer .code .code-copy').length`), 1);
+  assert.equal(await js(`document.querySelector('#log > .answer .code pre').textContent.trim()`), '모드=1');
+  assert.match(await js(`document.getElementById('usage').textContent`), /^문맥 \d+% · 입력 /);
+  assert.match(await js(`document.getElementById('usage').title`), /문맥 길이 32,768 토큰 중[\s\S]*45%를 넘으면/);
+  // 질문을 고칠 때는 지워질 답이 바꾼 파일도 되돌릴지 고를 수 있다
+  await js(`[...document.querySelectorAll('.user .edit-q')].at(-1).click()`);
+  assert.match(await js(`document.querySelector('.edit-box .undo-pick').textContent`), /바꾼 파일 1개도 바꾸기 전으로 되돌리기/);
+  assert.equal(await js(`document.querySelector('.edit-box .undo-pick input').checked`), false, '고르지 않으면 파일은 그대로 둔다');
+  await js(`document.querySelector('.edit-box .quiet').click()`);
+  await shot('9j-바꾼파일');
+  // 되돌리기: 한 번 더 눌러 확인하면 만든 파일이 지워진다
+  await click('.changes .undo');
+  assert.equal(await js(`document.querySelector('.changes .undo').textContent`), '정말 되돌리기');
+  assert.ok(await fs.stat(path.join(work, '설정.txt')));
+  await click('.changes .undo');
+  await until(`!document.querySelector('.changes') && document.querySelector('.undo-note')`, '되돌리기');
+  assert.equal(await js(`document.querySelector('.undo-note').textContent`), '바꾸기 전으로 되돌렸습니다: 설정.txt');
+  await assert.rejects(fs.stat(path.join(work, '설정.txt')), '만든 파일을 지운다');
+  await shot('9k-되돌리기');
+
+  // 알림: 계획을 냈을 때와 답이 끝났을 때 알린다(시험에서는 파일에 적는다). 설정에서 끌 수 있다
+  const notes = (await fs.readFile(path.join(base, 'notify.log'), 'utf8')).trim().split('\n').map((l) => JSON.parse(l));
+  assert.ok(notes.some((x) => x.title.startsWith('계획을 냈습니다: ') && x.body.includes('설정.txt 를 만듭니다')));
+  assert.ok(notes.some((x) => x.title.startsWith('답이 끝났습니다: ')));
+  assert.ok(notes.some((x) => x.title.startsWith('승인을 기다립니다: ')));
+  assert.ok(!notes.some((x) => x.title.includes('멈')), '사용자가 멈춘 답은 알리지 않는다');
+  await click('#tools');
+  await until(`document.getElementById('mcp-dlg').open`, '도구 창(알림)');
+  assert.equal(await js(`document.getElementById('notify-on').checked`), true, '알림은 기본으로 켠다');
+  await click('#notify-on');
+  await until(`window.pixel.state().then((r) => r.value.notify === false)`, '알림 끄기');
+  await click('#notify-on');
+  await until(`window.pixel.state().then((r) => r.value.notify === true)`, '알림 켜기');
+  await click('#mcp-close');
+
+  // 글자 크기: Ctrl 과 +, 0 으로 바꾸고 설정에 남긴다
+  const zoomKey = (k) => js(`document.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(k)}, ctrlKey: true, bubbles: true, cancelable: true }))`);
+  await zoomKey('=');
+  await until(`document.getElementById('status').textContent === '글자 크기 110%'`, '글자 크게');
+  assert.equal(JSON.parse(await fs.readFile(path.join(data, 'settings.json'), 'utf8')).zoom, 1.1);
+  await zoomKey('0');
+  await until(`document.getElementById('status').textContent === '글자 크기 100%'`, '글자 크기 원래대로');
 
   // 제목 자동 짓기: 연결 설정에서 켜면 첫 답이 끝난 뒤 모델이 지은 제목이 목록에 나온다
   await click('#server');
@@ -873,6 +948,13 @@ try {
     assert.equal(posts.length, 2);
     assert.match(posts[1].body.messages[1].content[0].signature, /^sig-/, '포장된 앱에서도 생각 블록을 서명째 돌려보낸다');
     await shot('2c-Claude답변');
+    // 연결이 둘이면 위쪽에서 바로 바꿀 수 있고, 답 아래에 어느 연결이 쓴 답인지 보인다
+    assert.equal(await js(`document.getElementById('model-pick').hidden`), false);
+    assert.equal(await js(`document.getElementById('model-pick').options.length`), 2);
+    assert.equal(await js(`[...document.querySelectorAll('#log .tail .by')].at(-1).textContent`), 'claude-test');
+    await js(`{ const s = document.getElementById('model-pick'); s.value = s.options[0].value; s.dispatchEvent(new Event('change')); }`);
+    await until(`document.getElementById('status').textContent.endsWith('연결이 답합니다')`, '연결 바꾸기');
+    assert.equal(await js(`window.pixel.state().then((r) => r.value.profiles.find((p) => p.id === r.value.activeProfile).model)`), 'qwen-test');
   } finally {
     await claude.close();
   }

@@ -21,6 +21,7 @@ await fs.writeFile(path.join(work, '메모.txt'), '회의는 3시입니다.\n');
 const llm = await fakeLlm((b) => {
   const last = b.messages.at(-1);
   if (b.messages[0].content.includes('대화 기록을 요약하는 도우미')) return { text: '요약: 인사를 나눴다' };
+  if (b.messages[0].content.includes('지금은 계획 단계입니다')) return { text: '계획: 1. 메모를 읽습니다 2. 결과를 씁니다' };
   const users = b.messages.filter((m) => m.role === 'user');
   const q = users.at(-1).content;
   if (typeof last.content === 'string' && last.content.includes('<attachment name="메모.txt">')) return { text: `첨부를 읽었습니다: ${/회의는 \d시/.exec(last.content)[0]}` };
@@ -262,6 +263,22 @@ try {
   r = await run(['list']);
   assert.match(r.stdout, /두 번째 이름/);
   assert.doesNotMatch(r.stdout, /인사 모음/);
+
+  // /undo: 가장 최근 답이 바꾼 파일을 되돌린다. /plan: 파일을 바꾸지 않고 계획만 받는다
+  await fs.rm(path.join(work, '결과.txt'), { force: true });
+  r = await run(['-p', '파일 쓰기', '--yes']);
+  assert.equal(r.code, 0, r.stderr);
+  assert.equal(await fs.readFile(path.join(work, '결과.txt'), 'utf8'), '완료');
+  r = await run(['-c'], { input: '/undo\n/undo\n/plan\n/plan 메모를 정리할 계획을 세워 줘\n/exit\n' });
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /되돌렸습니다: 결과\.txt/);
+  assert.match(r.stdout, /되돌릴 파일 변경이 없습니다/);
+  await assert.rejects(fs.stat(path.join(work, '결과.txt')), '만든 파일을 지운다');
+  assert.match(r.stdout, /계획을 받을 일을 함께 적어 주세요/);
+  assert.match(r.stdout, /계획: 1\. 메모를 읽습니다/);
+  const planned = llm.requests.findLast((q) => q.body.messages[0].content.includes('지금은 계획 단계입니다')).body;
+  assert.ok(!planned.tools.some((t) => ['write_file', 'edit_file', 'run_command'].includes(t.function.name)), '계획 단계에는 읽기 도구만 준다');
+  assert.match(planned.messages.at(-1).content, /메모를 정리할 계획을 세워 줘[\s\S]*되돌렸습니다[\s\S]*결과\.txt/, '되돌린 사실을 다음 질문과 함께 알린다');
 
   console.log('CLI 점검 통과');
 } finally {

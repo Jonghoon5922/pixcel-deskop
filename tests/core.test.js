@@ -1689,3 +1689,121 @@ test('내보내기: 질문과 답은 그대로, 도구는 한 줄로, 생각 과
   assert.equal(exportName(chat), '출장비_ 문의 _ _국내__.md');
   assert.equal(exportName({ title: '...' }), '대화.md');
 });
+
+// ---------- 파일 변경 되돌리기, 계획 먼저 보기 ----------
+
+test('파일 변경 되돌리기: 답이 바꾼 파일을 질문 단위로 되돌리고, 그 뒤에 바뀐 파일은 건드리지 않는다', async () => {
+  const { Workspace } = await import('../src/core/workspace.js');
+  const dir = path.join(base, 'ws-undo');
+  const work = path.join(base, 'undo-work');
+  await fs.mkdir(work, { recursive: true });
+  await fs.writeFile(path.join(work, 'a.txt'), '원래 내용\n');
+  const read = (name) => fs.readFile(path.join(work, name), 'utf8');
+  // 질문마다 모델이 할 일을 정해 둔다
+  let script = [];
+  await withLlm(() => script.shift() || { text: '끝' }, async (s) => {
+    const ws = new Workspace({ dir, app: 'pixel-cli' });
+    const profile = { id: 'p', name: 't', baseUrl: s.url, model: 'qwen-test', contextTokens: 32768, caps: CAPS };
+    const chat = { id: crypto.randomUUID(), title: '되돌리기', messages: [], folder: work };
+    const turn = async (text, steps) => {
+      script = steps;
+      chat.messages.push({ role: 'user', content: text });
+      return ws.runTurn(chat, { profile, approve: async () => 'once' });
+    };
+
+    const one = await turn('파일을 만들고 고쳐 줘', [
+      { calls: [['write_file', { path: 'sub/new.txt', content: '새 파일\n' }], ['edit_file', { path: 'a.txt', old_text: '원래', new_text: '첫 번째' }]] },
+      { text: '했습니다' },
+    ]);
+    assert.equal(one.status, 'done');
+    assert.deepEqual(one.changes, [{ turn: 0, files: ['sub/new.txt', 'a.txt'] }]);
+    assert.equal(await read('a.txt'), '첫 번째 내용\n');
+    assert.equal(chat.messages.at(-1)._model, 't', '어느 연결이 쓴 답인지 남긴다');
+    assert.equal((await fs.readdir(ws.checkpoints.dir(chat.id))).length, 1, '있던 파일만 보관한다');
+
+    const two = await turn('한 번 더 고쳐 줘', [{ calls: [['edit_file', { path: 'a.txt', old_text: '첫 번째', new_text: '두 번째' }]] }, { text: '했습니다' }]);
+    assert.deepEqual(two.changes, [{ turn: 0, files: ['sub/new.txt', 'a.txt'] }, { turn: 1, files: ['a.txt'] }]);
+
+    // 첫 답을 되돌린다: 새 파일은 지우고, 그 뒤에 다시 고친 a.txt 는 그대로 둔다
+    const r1 = await ws.undoChanges(chat, 0);
+    assert.deepEqual(r1.restored, ['sub/new.txt']);
+    assert.deepEqual(r1.skipped, [{ rel: 'a.txt', why: '그 뒤에 내용이 바뀌었습니다' }]);
+    await assert.rejects(read('sub/new.txt'));
+    assert.equal(await read('a.txt'), '두 번째 내용\n');
+    assert.deepEqual(ws.changeSummary(chat), [{ turn: 0, files: ['a.txt'] }, { turn: 1, files: ['a.txt'] }]);
+
+    // 나중 것부터 되돌리면 처음 내용까지 돌아간다
+    assert.deepEqual((await ws.undoChanges(chat, 1)).restored, ['a.txt']);
+    assert.equal(await read('a.txt'), '첫 번째 내용\n');
+    assert.deepEqual((await ws.undoChanges(chat, 0)).restored, ['a.txt']);
+    assert.equal(await read('a.txt'), '원래 내용\n');
+    assert.equal(chat.changes, undefined);
+    assert.deepEqual(await fs.readdir(ws.checkpoints.dir(chat.id)), [], '되돌린 보관본은 지운다');
+    assert.deepEqual(await ws.undoChanges(chat, 0), { restored: [], skipped: [] });
+
+    // 되돌린 사실은 다음 질문과 함께 모델에 알린다(한 번만)
+    await turn('지금 상태는?', [{ text: '확인했습니다' }]);
+    assert.match(s.requests.at(-1).body.messages.at(-1).content, /되돌렸습니다[\s\S]*sub\/new\.txt[\s\S]*a\.txt/);
+    await turn('다시 물음', [{ text: '네' }]);
+    assert.doesNotMatch(JSON.stringify(s.requests.at(-1).body.messages.at(-1)), /hook-context/);
+
+    // 사람이 그 뒤에 고친 파일은 덮어쓰지 않는다
+    await turn('또 고쳐 줘', [{ calls: [['edit_file', { path: 'a.txt', old_text: '원래', new_text: '세 번째' }]] }, { text: '했습니다' }]);
+    await fs.writeFile(path.join(work, 'a.txt'), '사람이 고친 내용\n');
+    assert.deepEqual((await ws.undoChanges(chat, 4)).skipped, [{ rel: 'a.txt', why: '그 뒤에 내용이 바뀌었습니다' }]);
+    assert.equal(await read('a.txt'), '사람이 고친 내용\n');
+
+    // 질문을 고쳐 다시 보낼 때: 되돌리기를 고르면 되돌리고, 고르지 않으면 파일은 두고 기록만 버린다
+    await fs.writeFile(path.join(work, 'a.txt'), '세 번째 내용\n');
+    assert.deepEqual((await ws.settleChanges(chat, ws.turnIds(chat, 4), true)).restored, ['a.txt']);
+    assert.equal(await read('a.txt'), '원래 내용\n');
+    await turn('마지막으로 고쳐 줘', [{ calls: [['write_file', { path: 'a.txt', content: '덮어씀\n' }]] }, { text: '했습니다' }]);
+    assert.equal(ws.changeSummary(chat).length, 1);
+    assert.deepEqual(await ws.settleChanges(chat, ws.turnIds(chat, 5)), { restored: [], skipped: [] });
+    assert.equal(await read('a.txt'), '덮어씀\n');
+    assert.equal(chat.changes, undefined);
+    assert.deepEqual(await fs.readdir(ws.checkpoints.dir(chat.id)), []);
+
+    // 쓰지 못한 호출은 기록하지 않는다
+    await turn('없는 글을 고쳐 줘', [{ calls: [['edit_file', { path: 'a.txt', old_text: '없는 글', new_text: 'x' }]] }, { text: '못 했습니다' }]);
+    assert.equal(chat.changes, undefined);
+    // 대화를 지우면 보관본도 지워진다
+    ws.store.save(chat);
+    ws.store.remove(chat.id);
+    await assert.rejects(fs.stat(path.join(ws.store.chatDir, chat.id)));
+  });
+});
+
+test('계획 먼저 보기: 읽기 도구만 주고 계획을 내게 하며, 다음 질문부터는 평소대로 실행한다', async () => {
+  const { Workspace } = await import('../src/core/workspace.js');
+  await withLlm(() => ({ text: '1. a.txt 를 고칩니다\n2. 확인합니다' }), async (s) => {
+    const ws = new Workspace({ dir: path.join(base, 'ws-plan'), app: 'pixel-cli' });
+    const profile = { id: 'p', name: 't', baseUrl: s.url, model: 'qwen-test', contextTokens: 32768, caps: CAPS };
+    const chat = { id: crypto.randomUUID(), title: '계획', messages: [{ role: 'user', content: '설정을 고쳐 줘', _plan: true }], folder: root };
+    const end = await ws.runTurn(chat, { profile, approve: async () => 'once' });
+    assert.equal(end.status, 'done');
+    assert.equal(end.plan, true);
+    assert.equal(chat.messages.at(-1)._plan, true);
+    const sent = s.requests.at(-1).body;
+    const names = sent.tools.map((t) => t.function.name);
+    assert.ok(names.includes('read_document') && names.includes('search_text'));
+    for (const n of ['write_file', 'edit_file', 'run_command', 'save_memory', 'browser_open']) assert.ok(!names.includes(n), `${n} 은 계획 단계에서 주지 않는다`);
+    assert.match(sent.messages[0].content, /지금은 계획 단계입니다/);
+    assert.doesNotMatch(sent.messages[0].content, /이 대화에서는 파일을 만들거나 고칠 수 없습니다/);
+
+    // 다시 답하게 해도 계획부터 낸다
+    ws.rewind(chat, 0);
+    assert.equal(chat.messages[0]._plan, true);
+    assert.equal((await ws.runTurn(chat, { profile })).plan, true);
+
+    // 승인하면 평소대로 도구를 준다
+    chat.messages.push({ role: 'user', content: '이 계획대로 진행해 주세요.' });
+    const go = await ws.runTurn(chat, { profile, approve: async () => 'once' });
+    assert.equal(go.plan, false);
+    assert.equal(chat.messages.at(-1)._plan, undefined);
+    const after = s.requests.at(-1).body;
+    assert.ok(after.tools.some((t) => t.function.name === 'write_file'));
+    assert.doesNotMatch(after.messages[0].content, /지금은 계획 단계입니다/);
+    assert.ok(after.messages.some((m) => m.role === 'assistant' && /a\.txt 를 고칩니다/.test(m.content)), '낸 계획은 대화에 남아 다음 답이 따른다');
+  });
+});

@@ -18,6 +18,7 @@ import { isDpapi, unprotect } from './secret.js';
 import { Browser } from './browser.js';
 import { compactChat, compactPolicy, cutPoint, tailCost } from './compact.js';
 import { addAttachment, removeAttachment } from './attach.js';
+import { Checkpoints } from './checkpoint.js';
 
 /** 데스크탑 앱의 사용자 데이터 폴더(Electron 의 appData/PixelDesktop). PIXEL_DESKTOP_DATA 가 있으면 그것을 쓴다 */
 export function dataDir(env = process.env) {
@@ -54,6 +55,7 @@ export class Workspace {
     this.onHookRun = onHookRun;
     this.store = new Store(dir);
     this.memory = new Memory(path.join(dir, 'memory'));
+    this.checkpoints = new Checkpoints(this.store.chatDir); // 파일 변경 되돌리기
     this.servers = new Map(); // MCP 설정 ID → McpServer
     this.hookCache = { mtime: -1, config: {}, error: '' };
     // 인터넷 작업용 브라우저(픽셀 전용 프로필). 처음 쓸 때 띄운다
@@ -314,6 +316,7 @@ export class Workspace {
     // 훅이 붙인 문맥, 막힘 표시, 고른 스킬은 새 질문에서 다시 정한다
     const prompt = { role: 'user', content, _ts: Date.now() };
     if (old._attachments?.length) prompt._attachments = old._attachments;
+    if (old._plan) prompt._plan = true; // 계획을 먼저 보겠다고 한 질문은 다시 답할 때도 계획부터 낸다
     chat.messages[idx] = prompt;
     // 요약이 이 질문이나 그 뒤를 담고 있으면 더는 맞지 않으므로 버린다(필요하면 답하기 전에 다시 요약한다)
     if (chat.compact && chat.compact.upto > idx) delete chat.compact;
@@ -324,6 +327,43 @@ export class Workspace {
     }
     chat.lastError = undefined;
     return removed.flatMap((m) => m._attachments || []);
+  }
+
+  // ---------- 파일 변경 되돌리기 ----------
+
+  /** n번째 질문부터의 턴 ID 들(되돌리거나 기록을 버릴 때 쓴다). only 면 그 질문 하나만 */
+  turnIds(chat, turn, only = false) {
+    const ids = this.turnIndexes(chat).map((i) => chat.messages[i]._turn);
+    return (only ? ids.slice(turn, turn + 1) : ids.slice(turn)).filter(Boolean);
+  }
+
+  /** 화면에 보일 요약: 질문마다 그 답이 바꾼 파일. [{ turn: 몇 번째 질문, files: [상대 경로] }] */
+  changeSummary(chat) {
+    if (!chat?.changes?.length) return [];
+    return this.turnIndexes(chat).flatMap((i, turn) => {
+      const files = [...new Set(chat.changes.filter((r) => r.turn && r.turn === chat.messages[i]._turn).map((r) => r.rel))];
+      return files.length ? [{ turn, files }] : [];
+    });
+  }
+
+  /**
+   * n번째 질문의 답이 바꾼 파일을 되돌린다(from 이면 그 질문부터 끝까지). { restored, skipped } 를 돌려준다.
+   * 다음 질문 때 모델이 알 수 있게 대화에 적어 둔다.
+   */
+  async undoChanges(chat, turn, { from = false } = {}) {
+    const r = await this.checkpoints.undo(chat, this.turnIds(chat, turn, !from));
+    if (r.restored.length) chat.undoNote = [...new Set([...(chat.undoNote || []), ...r.restored])];
+    return r;
+  }
+
+  /**
+   * 질문으로 돌아가(rewind) 지운 답들의 파일 변경을 정리한다. ids 는 rewind 전에 turnIds(chat, turn) 로 받아 둔 것이다.
+   * undo 면 되돌리고, 아니면 파일은 그대로 둔다. 어느 쪽이든 그 기록은 버린다(지운 질문의 변경은 더 되돌릴 수 없다).
+   */
+  async settleChanges(chat, ids, undo = false) {
+    const r = undo ? await this.checkpoints.undo(chat, ids) : { restored: [], skipped: [] };
+    await this.checkpoints.drop(chat, ids);
+    return r;
   }
 
   /**
@@ -337,7 +377,13 @@ export class Workspace {
     const builtin = modes || this.settings.builtin;
     try {
       const prompt = chat.messages.at(-1);
+      prompt._turn ||= crypto.randomUUID().slice(0, 8); // 이 질문의 답이 바꾼 파일을 묶는 이름
+      const plan = Boolean(prompt._plan);
       const context = [];
+      if (chat.undoNote?.length) {
+        context.push(`사용자가 앞의 답에서 바꾼 다음 파일을 바꾸기 전 상태로 되돌렸습니다. 지금 내용이 필요하면 다시 읽어 확인합니다: ${chat.undoNote.join(', ')}`);
+        delete chat.undoNote;
+      }
       if (firstInSession) {
         const r = await hook('SessionStart', { source: isNew ? 'startup' : 'resume' }, isNew ? 'startup' : 'resume');
         context.push(...r.context);
@@ -361,6 +407,11 @@ export class Workspace {
         on({ type: 'skill', name: picked.name });
       }
       const client = this.clientFor(profile, await this.decryptKey(profile));
+      // 어느 연결이 쓴 답인지 남긴다(대화 도중 연결을 바꿀 수 있다)
+      const tagged = (e) => {
+        if (e.type === 'message' && e.message.role === 'assistant') e.message._model = profile.name || profile.model;
+        on(e);
+      };
       await this.compact(chat, { profile, client, signal, on, hook, trigger: 'auto' });
       const run = async () => runAgent({
         client,
@@ -369,7 +420,7 @@ export class Workspace {
         root: chat.folder,
         contextTokens: profile.contextTokens,
         signal,
-        on,
+        on: tagged,
         external: this.externalTools(),
         approve: (info, sig) => {
           hook('Notification', { message: `픽셀이 도구 실행 승인을 기다립니다: ${info.label}`, notification_type: 'permission_prompt' }, 'permission_prompt');
@@ -390,6 +441,8 @@ export class Workspace {
         },
         from: chat.compact?.upto || 0,
         summary: chat.compact?.summary || '',
+        keep: chat.folder ? this.checkpoints.keeper(chat, prompt._turn) : null,
+        plan,
       });
       let r;
       try {
@@ -402,9 +455,13 @@ export class Workspace {
       chat.usage = { input: (chat.usage?.input || 0) + r.usage.input, output: (chat.usage?.output || 0) + r.usage.output };
       if (r.usage.last) chat.context = r.usage.last;
       chat.model = profile.model;
-      return { type: 'end', status: r.status, usage: chat.usage, reason: r.reason };
+      // 계획만 낸 답에는 표시를 남겨, 화면이 "이 계획대로 진행"을 보여 주게 한다
+      const last = chat.messages.at(-1);
+      const planned = plan && r.status === 'done' && last?.role === 'assistant' && Boolean(last.content);
+      if (planned) last._plan = true;
+      return { type: 'end', status: r.status, usage: chat.usage, context: chat.context, reason: r.reason, changes: this.changeSummary(chat), plan: planned };
     } catch (e) {
-      return { type: 'end', status: 'error', error: e.message, kind: e.kind, blocked: chat.messages.at(-1)?._blocked };
+      return { type: 'end', status: 'error', error: e.message, kind: e.kind, blocked: chat.messages.at(-1)?._blocked, changes: this.changeSummary(chat) };
     }
   }
 

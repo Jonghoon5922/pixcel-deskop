@@ -24,6 +24,7 @@
       <button id="folder" class="folder"></button>
       <button id="folder-off" class="quiet" hidden>폴더 닫기</button>
       <span id="usage" class="usage"></span>
+      <select id="model-pick" class="model-pick" title="답할 LLM 연결. 대화 도중에 바꾸면 다음 질문부터 적용됩니다" aria-label="답할 LLM 연결" hidden></select>
       <button id="compact" class="quiet" title="앞의 대화를 요약해 모델의 문맥을 비웁니다. 화면의 대화는 그대로 남습니다." hidden>대화 요약</button>
       <button id="export" class="quiet" title="이 대화를 Markdown 파일로 저장합니다" hidden>내보내기</button>
       <button id="update" class="btn update" hidden></button>
@@ -43,6 +44,7 @@
       <form id="composer">
         <button id="attach" class="quiet attach-btn" type="button" title="파일이나 이미지 붙이기 (끌어 놓거나 붙여 넣어도 됩니다)" aria-label="파일 붙이기">＋</button>
         <textarea id="input" rows="1" placeholder="무엇을 도와드릴까요?" aria-label="메시지"></textarea>
+        <button id="plan" class="quiet plan-btn" type="button" aria-pressed="false" title="켜 두면 파일을 바꾸거나 명령을 실행하기 전에 계획을 먼저 보여 줍니다">계획 먼저</button>
         <button id="submit" class="btn primary" type="submit">보내기</button>
       </form>
     </div>
@@ -114,6 +116,9 @@
       <h2 id="mcp-title">도구와 훅</h2>
       <button type="button" id="mcp-close" class="quiet">닫기</button>
     </div>
+    <h3 class="sub">알림</h3>
+    <label class="check"><input type="checkbox" id="notify-on"> <span>창을 보고 있지 않을 때 답이 끝나거나 승인이 필요하면 Windows 알림으로 알리기</span></label>
+
     <h3 class="sub">픽셀 내장 도구</h3>
     <p class="note">폴더의 파일을 보고 읽는 도구는 바로 실행합니다. 파일을 만들거나 고치는 도구, 명령을 실행하는 도구, 웹에 접속하는 도구는 기본으로 실행할 때마다 승인을 받습니다. 파일 도구와 명령 실행은 폴더를 연 대화에서만 씁니다.</p>
     <div id="builtin-list"></div>

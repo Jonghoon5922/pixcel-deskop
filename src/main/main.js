@@ -184,8 +184,30 @@ function mcpState() {
   });
 }
 
+// ---------- 알림 ----------
+// 창을 보고 있지 않을 때 답이 끝나거나 승인이 필요해지면 Windows 알림으로 알린다. 누르면 그 대화를 연다.
+// 시험에서는 PIXEL_NOTIFY_FILE 에 한 줄씩 적는다(실제 알림을 띄우지 않는다).
+
+const watching = () => Boolean(win && !win.isDestroyed() && win.isVisible() && !win.isMinimized() && win.isFocused());
+
+function notifyChat(chat, title, body) {
+  if (store.settings.notify === false) return;
+  const test = CUSTOM_DATA && process.env.PIXEL_NOTIFY_FILE;
+  if (watching() && !test) return;
+  const text = String(body || '').replace(/\s+/g, ' ').trim().slice(0, 180);
+  if (test) return void fs.appendFileSync(test, `${JSON.stringify({ chat: chat.id, title, body: text })}\n`);
+  if (!Notification.isSupported() || process.env.PIXEL_NO_NOTIFY) return;
+  const n = new Notification({ title, body: text });
+  n.on('click', () => {
+    showWindow();
+    openChatWhenReady(chat.id);
+  });
+  n.show();
+}
+
 function askApproval(chat, info, signal) {
   info = { ...info, noAlways: Boolean(info.builtin && NO_ALWAYS.has(info.tool)) };
+  notifyChat(chat, `승인을 기다립니다: ${chat.title}`, info.agent ? `하위 작업 "${info.agent}" · ${info.label}` : info.label);
   return new Promise((resolve) => {
     const done = (answer) => {
       if (!approvals.has(info.id)) return;
@@ -282,6 +304,12 @@ const send = (channel, data) => {
   if (win && !win.isDestroyed()) win.webContents.send(channel, data);
 };
 
+// 글자 크기(창 전체의 확대 비율). 70%~160% 를 10% 단위로 바꾼다
+const zoomOf = () => {
+  const z = Number(store.settings.zoom);
+  return z >= 0.7 && z <= 1.6 ? z : 1;
+};
+
 function state() {
   return {
     profiles: store.settings.profiles.map(publicProfile),
@@ -289,6 +317,8 @@ function state() {
     lastFolder: store.settings.lastFolder && fs.existsSync(store.settings.lastFolder) ? store.settings.lastFolder : null,
     chats: store.list(),
     foldedGroups: store.settings.foldedGroups || [],
+    notify: store.settings.notify !== false,
+    zoom: zoomOf(),
     running: [...running.keys()],
     mcpReady: mcpState().filter((m) => m.status === 'ready').length,
     hookCount: hookState().count,
@@ -299,7 +329,7 @@ function state() {
   };
 }
 
-async function runChat(chat, profile, isNew, { approve } = {}) {
+async function runChat(chat, profile, isNew, { approve, quiet = false } = {}) {
   const ctl = new AbortController();
   running.set(chat.id, ctl);
   const alive = () => chats.get(chat.id) === chat; // 실행 중에 지운 대화를 되살리지 않는다
@@ -316,6 +346,12 @@ async function runChat(chat, profile, isNew, { approve } = {}) {
   chat.lastError = end.status === 'error' ? end.error : undefined;
   store.save(chat);
   emit(end);
+  // 예약 실행은 따로 알린다(quiet). 사용자가 멈춘 것은 알리지 않는다
+  if (!quiet && end.status !== 'stopped') {
+    const answer = chat.messages.findLast((m) => m.role === 'assistant' && m.content)?.content || '';
+    if (end.status === 'error') notifyChat(chat, `문제가 생겼습니다: ${chat.title}`, end.error);
+    else notifyChat(chat, `${end.plan ? '계획을 냈습니다' : '답이 끝났습니다'}: ${chat.title}`, answer || '답이 없습니다.');
+  }
   return end;
 }
 
@@ -411,6 +447,7 @@ async function runSchedule(id) {
       sendState();
       const skipped = [];
       const end = await runChat(chat, profile, !same, {
+        quiet: true,
         approve: async (info) => {
           if (sc.auto) return 'once';
           skipped.push(info.label);
@@ -499,6 +536,12 @@ function handle(name, fn) {
     }
   });
 }
+
+/** 화면에 넘길 대화. 바꾼 파일은 요약만 넘기고(실제 경로와 보관본 이름은 넘기지 않는다), 계획을 내고 기다리는 중인지 알린다 */
+const view = (chat) => {
+  const { changes, undoNote, ...rest } = chat;
+  return { ...rest, changes: ws.changeSummary(chat), planReady: Boolean(chat.messages.at(-1)?._plan) };
+};
 
 function registerIpc() {
   handle('state', () => state());
@@ -594,7 +637,7 @@ function registerIpc() {
     const chat = getChat(id);
     // 그 대화에서 보던 폴더로 돌아간다
     if (chat.folder && fs.existsSync(chat.folder)) store.settings.lastFolder = chat.folder;
-    return { ...chat, running: running.has(id), approvals: [...approvals.values()].filter((a) => a.chat === id).map((a) => a.info) };
+    return { ...view(chat), running: running.has(id), approvals: [...approvals.values()].filter((a) => a.chat === id).map((a) => a.info) };
   });
 
   handle('rename-chat', ({ id, title }) => {
@@ -635,7 +678,7 @@ function registerIpc() {
     return state();
   });
 
-  handle('send', ({ id, text, useFolder, keepFolder, files = [] }) => {
+  handle('send', ({ id, text, useFolder, keepFolder, files = [], plan = false }) => {
     const content = String(text || '').trim();
     // 첨부는 화면이 준 ID 로 이 프로그램이 받아 둔 기록만 쓴다(경로를 화면에서 받지 않는다)
     const attachments = (Array.isArray(files) ? files : []).map((f) => staged.get(f)).filter(Boolean);
@@ -652,6 +695,7 @@ function registerIpc() {
     if (!(keepFolder && id)) chat.folder = useFolder ? state().lastFolder : null;
     const prompt = { role: 'user', content, _ts: Date.now() };
     if (attachments.length) prompt._attachments = attachments;
+    if (plan) prompt._plan = true; // 계획 먼저 보기: 이번 답은 읽기만 하고 계획을 낸다
     for (const a of attachments) staged.delete(a.id);
     chat.messages.push(prompt);
     chat.lastError = undefined;
@@ -663,7 +707,7 @@ function registerIpc() {
 
   // 보낸 질문을 고치거나(text) 같은 질문에 다시 답하게 한다(text 없음). turn 은 화면의 몇 번째 질문인지(0부터)다.
   // 그 질문 뒤의 대화는 지운다. 바뀐 대화를 돌려주어 화면이 다시 그린다
-  handle('resend', ({ id, turn, text } = {}) => {
+  handle('resend', async ({ id, turn, text, undo = false } = {}) => {
     const profile = activeProfile();
     if (!profile) throw new Error('먼저 LLM을 연결해 주세요.');
     if (running.has(id)) throw new Error('아직 답변을 작성하고 있습니다.');
@@ -671,8 +715,12 @@ function registerIpc() {
     const chat = getChat(id);
     const release = store.lock(chat.id, 'pixel-desktop');
     let dropped;
+    let undone;
     try {
+      const gone = ws.turnIds(chat, turn);
       dropped = ws.rewind(chat, turn, typeof text === 'string' ? text : undefined);
+      // 지운 답이 바꾼 파일: undo 면 되돌리고, 아니면 그대로 둔다
+      undone = await ws.settleChanges(chat, gone, Boolean(undo));
     } catch (e) {
       release();
       throw e;
@@ -680,7 +728,37 @@ function registerIpc() {
     store.save(chat);
     ws.dropAttachments(dropped);
     runChat(chat, profile, false).finally(release).then((end) => titleAfter(chat, profile, end));
-    return { ...chat, running: true, approvals: [] };
+    return { ...view(chat), running: true, approvals: [], undone };
+  });
+
+  // n번째 질문의 답이 바꾼 파일을 바꾸기 전 상태로 되돌린다. 대화는 그대로 둔다
+  handle('undo-changes', async ({ id, turn } = {}) => {
+    if (running.has(id)) throw new Error('답변이 끝난 뒤에 되돌려 주세요.');
+    if (!Number.isInteger(turn) || turn < 0) throw new Error('되돌릴 답을 찾을 수 없습니다.');
+    const chat = getChat(id);
+    const release = store.lock(chat.id, 'pixel-desktop');
+    try {
+      const r = await ws.undoChanges(chat, turn);
+      store.save(chat, { touch: false });
+      return { ...r, changes: ws.changeSummary(chat) };
+    } finally {
+      release();
+    }
+  });
+
+  handle('notify', (on) => {
+    store.settings.notify = Boolean(on);
+    store.saveSettings();
+    return state();
+  });
+
+  // dir: 1(크게), -1(작게), 0(원래대로)
+  handle('zoom', (dir) => {
+    const next = dir === 0 ? 1 : Math.min(1.6, Math.max(0.7, Math.round((zoomOf() + (dir > 0 ? 0.1 : -0.1)) * 10) / 10));
+    store.settings.zoom = next;
+    store.saveSettings();
+    win.webContents.setZoomFactor(next);
+    return next;
   });
 
   handle('stop', (id) => running.get(id)?.abort());
@@ -1019,6 +1097,7 @@ function createWindow() {
     webPreferences: { preload: path.join(HERE, 'preload.cjs'), contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.once('ready-to-show', () => win.show());
+  win.webContents.on('did-finish-load', () => win.webContents.setZoomFactor(zoomOf()));
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e) => e.preventDefault());
   win.webContents.session.setPermissionRequestHandler((_wc, permission, done) => done(permission === 'clipboard-sanitized-write'));

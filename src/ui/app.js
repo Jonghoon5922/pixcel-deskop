@@ -94,13 +94,14 @@ function addUser(text, blocked, attachments, chatId = chat?.id) {
 const turnOf = (row) => [...log.querySelectorAll('.user')].indexOf(row);
 
 /** 질문을 바꿔 다시 보내거나(text) 같은 질문에 새로 답하게 한다. 그 뒤의 대화는 지워지고 화면을 다시 그린다 */
-async function resend(turn, text) {
+async function resend(turn, text, undo = false) {
   if (!chat?.id || isBusy() || turn < 0) return;
   try {
-    const c = await ask('resend', { id: chat.id, turn, ...(text === undefined ? {} : { text }) });
+    const c = await ask('resend', { id: chat.id, turn, undo, ...(text === undefined ? {} : { text }) });
     busy.add(c.id);
     chat = c;
     renderLog();
+    undoNotes(c.undone);
     turnStart = Date.now();
     say(text === undefined ? '같은 질문에 다시 답하고 있습니다' : '고친 질문에 답하고 있습니다', 'type');
     state = await ask('state');
@@ -126,7 +127,18 @@ function editQuestion(row) {
   cancel.type = 'button';
   const row2 = el('div', 'row');
   row2.append(note, cancel, ok);
-  box.append(area, row2);
+  box.append(area);
+  // 지워질 답이 바꾼 파일이 있으면 함께 되돌릴지 고른다. 고르지 않으면 파일은 그대로 둔다
+  const touched = [...new Set((chat.changes || []).filter((c) => c.turn >= turn).flatMap((c) => c.files))];
+  const undo = el('input');
+  undo.type = 'checkbox';
+  if (touched.length) {
+    const pick = el('label', 'check undo-pick');
+    pick.title = touched.join('\n');
+    pick.append(undo, el('span', '', ` 지워지는 답이 바꾼 파일 ${touched.length}개도 바꾸기 전으로 되돌리기`));
+    box.append(pick);
+  }
+  box.append(row2);
   const close = () => {
     box.remove();
     if (p) p.hidden = false;
@@ -136,7 +148,7 @@ function editQuestion(row) {
   box.onsubmit = (e) => {
     e.preventDefault();
     close();
-    resend(turn, area.value);
+    resend(turn, area.value, undo.checked);
   };
   area.onkeydown = (e) => {
     if (e.key === 'Escape') close();
@@ -161,6 +173,18 @@ function markRetry() {
   let spot = [...log.querySelectorAll(':scope > .tail, :scope > .problem')].at(-1);
   // 답 없이 멈췄거나 훅이 막았으면 질문 아래에 따로 둔다
   if (!spot || !(lastUser.compareDocumentPosition(spot) & Node.DOCUMENT_POSITION_FOLLOWING)) spot = append(el('div', 'tail retry-tail'));
+  // 계획을 내고 기다리는 중이면 그대로 진행하는 단추를 먼저 둔다. 고칠 점이 있으면 입력 칸에 적어 보낸다
+  if (chat.planReady && !spot.classList.contains('problem')) {
+    const go = el('button', 'btn primary retry plan-go', '이 계획대로 진행');
+    go.type = 'button';
+    go.title = '계획을 승인하고 실행하게 합니다. 고칠 점이 있으면 입력 칸에 적어 보내세요';
+    go.onclick = () => {
+      planMode = false;
+      syncPlan();
+      deliver(chat, '이 계획대로 진행해 주세요.', [], false, false);
+    };
+    spot.append(go);
+  }
   const b = el('button', spot.classList.contains('problem') ? 'btn retry' : 'quiet retry', '다시 답하기');
   b.type = 'button';
   b.title = '같은 질문에 답을 새로 받습니다';
@@ -337,7 +361,7 @@ function finishAnswer(m, box) {
   else closeWork(m._ts);
   box ||= append(el('div', 'answer'));
   box.innerHTML = markdown(m.content);
-  for (const pre of box.querySelectorAll('pre')) pre.tabIndex = 0;
+  codeCopy(box);
   if (m.tool_calls) return;
   const tail = el('div', 'tail');
   const copy = el('button', 'quiet', '복사');
@@ -347,9 +371,81 @@ function finishAnswer(m, box) {
     setTimeout(() => { copy.textContent = '복사'; }, 1500);
   };
   tail.append(copy);
+  if (m._plan) tail.append(el('span', 'plan-mark', '계획'));
+  // 연결이 여러 개면 어느 연결이 쓴 답인지 보인다
+  if (m._model && state.profiles.length > 1) tail.append(el('span', 'by', m._model));
   if (m._stopped) tail.append(el('span', '', '여기서 멈췄습니다'));
   if (m._truncated) tail.append(el('span', '', '서버의 출력 길이 제한으로 잘렸습니다'));
   append(tail);
+}
+
+/** 코드 블록마다 복사 단추를 붙인다 */
+function codeCopy(box) {
+  for (const pre of box.querySelectorAll('pre')) {
+    pre.tabIndex = 0;
+    const wrap = el('div', 'code');
+    pre.replaceWith(wrap);
+    const b = el('button', 'quiet code-copy', '복사');
+    b.type = 'button';
+    b.title = '이 코드를 복사합니다';
+    b.onclick = async () => {
+      await navigator.clipboard.writeText(pre.textContent.replace(/\n$/, ''));
+      b.textContent = '복사됨';
+      setTimeout(() => { b.textContent = '복사'; }, 1500);
+    };
+    wrap.append(pre, b);
+  }
+}
+
+// ---------- 파일 변경 되돌리기 ----------
+// 답이 파일을 만들거나 고쳤으면 그 답 아래에 알리고, 바꾸기 전 상태로 되돌리는 단추를 둔다(chat.changes: [{ turn, files }])
+
+function markChanges() {
+  for (const n of log.querySelectorAll('.changes')) n.remove();
+  if (!chat?.changes?.length) return;
+  const users = [...log.querySelectorAll(':scope > .user')];
+  for (const c of chat.changes) {
+    if (!users[c.turn]) continue;
+    const box = el('div', 'changes');
+    const names = c.files.map(baseName);
+    const text = el('span', 'what', `바꾼 파일 ${c.files.length}개: ${names.slice(0, 3).join(', ')}${names.length > 3 ? ` 외 ${names.length - 3}개` : ''}`);
+    text.title = c.files.join('\n');
+    const b = el('button', 'quiet undo', '되돌리기');
+    b.type = 'button';
+    b.title = '이 답이 만들거나 고친 파일을 바꾸기 전 상태로 되돌립니다. 명령 실행으로 바뀐 것은 되돌리지 못합니다';
+    b.onclick = () => {
+      if (!b.classList.contains('sure')) {
+        b.classList.add('sure');
+        b.textContent = '정말 되돌리기';
+        setTimeout(() => { b.classList.remove('sure'); b.textContent = '되돌리기'; }, 2500);
+        return;
+      }
+      undoTurn(c.turn);
+    };
+    box.append(text, b);
+    // 그 질문의 답이 끝나는 자리(다음 질문 앞)에 둔다
+    log.insertBefore(box, users[c.turn + 1] || null);
+  }
+}
+
+/** 되돌린 결과를 알린다 */
+function undoNotes(r) {
+  if (!r) return;
+  if (r.restored.length) append(el('div', 'ctx-note undo-note', `바꾸기 전으로 되돌렸습니다: ${r.restored.join(', ')}`), true);
+  for (const x of r.skipped) append(el('div', 'ctx-note undo-note bad', `되돌리지 않았습니다: ${x.rel} (${x.why})`), true);
+}
+
+async function undoTurn(turn) {
+  if (!chat?.id || isBusy()) return;
+  try {
+    const r = await ask('undoChanges', { id: chat.id, turn });
+    chat.changes = r.changes;
+    markChanges();
+    undoNotes(r);
+    say(r.restored.length ? `파일 ${r.restored.length}개를 되돌렸습니다` : '되돌린 파일이 없습니다', r.restored.length ? 'flag' : 'stuck', 5000);
+  } catch (e) {
+    say(e.message, 'stuck', 6000);
+  }
 }
 
 function addProblem(text) {
@@ -826,7 +922,25 @@ function renderChrome() {
   $('folder-off').hidden = !folder();
   $('folder').disabled = $('folder-off').disabled = isBusy();
   const u = chat?.usage;
-  $('usage').textContent = u?.input ? `입력 ${ko(u.input)} · 출력 ${ko(u.output)} 토큰` : '';
+  // 문맥 사용량: 마지막 요청이 차지한 크기를 문맥 길이에 견준다. 요약 기준에 가까워지면 색으로 알린다
+  const full = p?.contextTokens || 0;
+  const pct = chat?.context && full ? Math.min(100, Math.max(1, Math.round((chat.context / full) * 100))) : 0;
+  const at = p && p.autoCompact !== false ? p.compactAt || 45 : 0;
+  $('usage').textContent = u?.input ? `${pct ? `문맥 ${pct}% · ` : ''}입력 ${ko(u.input)} · 출력 ${ko(u.output)} 토큰` : '';
+  $('usage').title = pct ? `지금 대화가 문맥 길이 ${ko(full)} 토큰 중 ${ko(chat.context)} 토큰을 차지합니다.${at ? ` ${at}%를 넘으면 앞부분을 자동으로 요약합니다.` : ' 자동 요약은 꺼져 있습니다.'}` : '';
+  $('usage').classList.toggle('near', Boolean(pct && at && pct >= at * 0.8));
+  // 연결이 여러 개면 여기서 바로 바꾼다. 다음 질문부터 고른 연결이 답한다
+  const pick = $('model-pick');
+  pick.hidden = state.profiles.length < 2;
+  if (!pick.hidden && document.activeElement !== pick) {
+    pick.replaceChildren(...state.profiles.map((x) => {
+      const o = el('option', '', x.name);
+      o.value = x.id;
+      return o;
+    }));
+    pick.value = state.activeProfile || '';
+  }
+  syncPlan();
   $('compact').hidden = !chat || chat.messages.filter((m) => m.role === 'user').length < 2;
   $('export').hidden = !chat?.id;
   $('compact').disabled = isBusy();
@@ -843,6 +957,60 @@ function syncSubmit() {
   $('submit').classList.toggle('primary', !isBusy() || typed);
 }
 
+$('model-pick').onchange = async () => {
+  try {
+    state = await ask('selectProfile', $('model-pick').value);
+    say(`다음 질문부터 ${active()?.name || ''} 연결이 답합니다`, 'idle', 4000);
+  } catch (e) {
+    say(e.message, 'stuck', 6000);
+  }
+  $('model-pick').blur();
+  renderChrome();
+};
+
+// ---------- 계획 먼저 보기 ----------
+// 켜 두면 보낸 질문에 픽셀이 읽기만 하고 계획을 낸다. "이 계획대로 진행"을 누르면 꺼지고 실행한다
+
+let planMode = false;
+function syncPlan() {
+  const b = $('plan');
+  b.setAttribute('aria-pressed', String(planMode));
+  b.classList.toggle('on', planMode);
+  $('input').placeholder = planMode ? '무엇을 계획할까요? (파일을 바꾸지 않고 계획만 냅니다)' : '무엇을 도와드릴까요?';
+}
+$('plan').onclick = () => {
+  planMode = !planMode;
+  syncPlan();
+  syncSubmit();
+  $('input').focus();
+};
+
+// ---------- 글자 크기 ----------
+// Ctrl 과 +, -, 0 또는 Ctrl 과 마우스 휠로 창 전체의 글자 크기를 바꾼다
+
+let zooming = false;
+async function zoom(dir) {
+  if (zooming) return;
+  zooming = true;
+  try {
+    const z = await ask('zoom', dir);
+    say(`글자 크기 ${Math.round(z * 100)}%`, 'idle', 2500);
+  } catch { /* 창이 닫히는 중이다 */ }
+  zooming = false;
+}
+document.addEventListener('keydown', (e) => {
+  if (!(e.ctrlKey || e.metaKey) || e.altKey) return;
+  const dir = e.key === '=' || e.key === '+' ? 1 : e.key === '-' || e.key === '_' ? -1 : e.key === '0' ? 0 : null;
+  if (dir === null) return;
+  e.preventDefault();
+  zoom(dir);
+});
+document.addEventListener('wheel', (e) => {
+  if (!e.ctrlKey) return;
+  e.preventDefault();
+  zoom(e.deltaY < 0 ? 1 : -1);
+}, { passive: false });
+
 function renderLog() {
   log.replaceChildren();
   toolRows = new Map();
@@ -858,6 +1026,7 @@ function renderLog() {
   if (!isBusy()) closeWork(chat.messages.at(-1)?._ts);
   if (chat.lastError) addProblem(chat.lastError);
   markRetry();
+  markChanges();
   log.scrollTop = log.scrollHeight;
 }
 
@@ -930,7 +1099,7 @@ async function submit() {
     // 답하는 동안 적은 질문은 맡아 두었다가 답이 끝나면 보낸다. 적은 것이 없으면 멈춘다
     if (!text && !pending.length) return ask('stop', chat.id);
     if (queued.has(chat.id)) return say('미리 적어 둔 질문이 이미 있습니다. 취소한 뒤에 다시 적어 주세요', 'stuck', 5000);
-    queued.set(chat.id, { text, files: pending });
+    queued.set(chat.id, { text, files: pending, plan: planMode });
     pending = [];
     renderAttached();
     input.value = '';
@@ -941,14 +1110,14 @@ async function submit() {
   if ((!text && !pending.length) || sending) return;
   $('slash').hidden = true;
   if (!active()) return openSettings();
-  await deliver(chat, text, pending, true);
+  await deliver(chat, text, pending, true, planMode);
 }
 
 /** 질문을 보낸다. fromInput 이면 입력 칸에서 보낸 것(끝나면 칸을 비운다), 아니면 미리 적어 둔 질문이다 */
-async function deliver(here, text, files, fromInput) {
+async function deliver(here, text, files, fromInput, plan = false) {
   sending = true;
   try {
-    const r = await ask('send', { id: here?.id, text, useFolder: Boolean(folder()), keepFolder: !fromInput, files: files.map((a) => a.id) });
+    const r = await ask('send', { id: here?.id, text, useFolder: Boolean(folder()), keepFolder: !fromInput, files: files.map((a) => a.id), plan });
     if (fromInput) {
       pending = [];
       renderAttached();
@@ -963,13 +1132,14 @@ async function deliver(here, text, files, fromInput) {
       log.querySelectorAll('.problem').forEach((n) => n.remove());
       closeWork();
       turnStart = Date.now();
+      chat.planReady = false;
       markRetry();
       addUser(text, null, files, r.id);
       if (fromInput) {
         input.value = '';
         fit();
       }
-      say('답변을 생각하고 있습니다', 'type');
+      say(plan ? '계획을 세우고 있습니다' : '답변을 생각하고 있습니다', 'type');
     }
     state = await ask('state');
     return true;
@@ -1003,7 +1173,7 @@ function renderQueued() {
   cancel.type = 'button';
   cancel.title = '보내지 않고 입력 칸에 돌려놓습니다';
   cancel.onclick = () => restoreQueued(chat.id);
-  box.append(el('b', '', isBusy() ? '답이 끝나면 보냅니다' : '미리 적은 질문'), text, cancel);
+  box.append(el('b', '', `${isBusy() ? '답이 끝나면 보냅니다' : '미리 적은 질문'}${q.plan ? ' (계획 먼저)' : ''}`), text, cancel);
 }
 
 /** 맡아 둔 질문을 입력 칸에 돌려놓는다(칸에 적던 글이 있으면 그 앞에 붙인다) */
@@ -1034,14 +1204,14 @@ async function afterEnd(e) {
   }
   queued.delete(e.chat);
   if (here) {
-    if (!(await deliver(chat, q.text, q.files, false))) {
+    if (!(await deliver(chat, q.text, q.files, false, q.plan))) {
       queued.set(e.chat, q);
       restoreQueued(e.chat);
     }
     return;
   }
   try {
-    await ask('send', { id: e.chat, text: q.text, keepFolder: true, files: q.files.map((a) => a.id) });
+    await ask('send', { id: e.chat, text: q.text, keepFolder: true, files: q.files.map((a) => a.id), plan: q.plan });
     busy.add(e.chat);
     state = await ask('state');
   } catch {
@@ -1133,6 +1303,10 @@ window.pixel.onAgent(async (e) => {
     live = null;
     closeWork();
     if (e.usage) chat.usage = e.usage;
+    if (e.context) chat.context = e.context;
+    if (e.changes) chat.changes = e.changes;
+    chat.planReady = Boolean(e.plan);
+    if (e.plan) [...log.querySelectorAll(':scope > .tail')].at(-1)?.append(el('span', 'plan-mark', '계획'));
     if (e.status === 'error' && e.blocked) {
       [...log.querySelectorAll('.user')].at(-1)?.classList.add('blocked');
       addHookNote(`훅이 이 요청을 막았습니다: ${e.blocked}`);
@@ -1146,9 +1320,11 @@ window.pixel.onAgent(async (e) => {
       addHookNote(`훅이 작업을 멈췄습니다: ${e.reason || ''}`);
       say('훅이 작업을 멈췄습니다', 'stuck', 6000);
     } else if (e.status === 'bad-tools') say('모델이 도구를 잘못 호출해 확인을 마치지 못했습니다', 'stuck', 8000);
+    else if (e.plan) say('계획을 냈습니다. 그대로 진행할지 정해 주세요', 'flag', 6000);
     else say('다 했습니다', 'flag', 4000);
     renderChrome();
     markRetry();
+    markChanges();
     afterEnd(e);
   }
 });
@@ -1907,7 +2083,12 @@ $('skill-claude').onchange = async () => {
 $('skill-open').onclick = () => ask('skillOpen').catch((e) => mcpPreview(e.message, 'bad'));
 $('agent-open').onclick = () => ask('skillOpen', 'agents').catch((e) => mcpPreview(e.message, 'bad'));
 
+$('notify-on').onchange = async () => {
+  state = await ask('notify', $('notify-on').checked);
+};
+
 $('tools').onclick = async () => {
+  $('notify-on').checked = state.notify;
   $('agent-form').hidden = true;
   agentResult('');
   renderBuiltin(await ask('builtinState'));
