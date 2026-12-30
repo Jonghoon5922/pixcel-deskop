@@ -2118,7 +2118,8 @@ $('agent-open').onclick = () => ask('skillOpen', 'agents').catch((e) => mcpPrevi
 let badgeSeq = 0;
 async function guardBadge() {
   const badge = $('guard-badge');
-  const p = active();
+  // 상태를 불러오기 전에 창이 초점을 받을 수 있다
+  const p = state ? active() : null;
   const mine = ++badgeSeq;
   if (!p?.guard) { badge.hidden = true; return; }
   const g = await ask('guardStatus', { baseUrl: p.baseUrl, kind: p.kind }).catch(() => ({ on: false }));
