@@ -1,3 +1,4 @@
+// src/core 의 시험(npm test). 임시 폴더와 가짜 서버만 쓰므로 실제 설정과 대화는 건드리지 않는다.
 import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';

@@ -1,3 +1,5 @@
+// 채팅 화면: 대화와 목록 그리기, 질문 보내기, 첨부, 설정 창(연결·MCP·지침·예약 등). 앱에는 window.pixel(preload.cjs)로 부탁한다.
+
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);

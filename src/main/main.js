@@ -1,3 +1,5 @@
+// 픽셀 데스크탑 Electron 앱의 메인 프로세스: 창을 띄우고, 화면의 요청(IPC)을 받아 src/core 의 실행기·저장·도구에 넘긴다.
+// 승인 창, 예약 실행, 예전 키 옮기기, 업데이트도 여기서 잇는다.
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, net, Notification, safeStorage, shell } from 'electron';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
